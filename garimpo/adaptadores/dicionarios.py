@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 
 from . import hunspell, registrobr, wordfreq
 from ..dominio import links as links_do_grafo
+from ..dominio import pontocom as pontocom_do_grafo
 from ..dominio import passado as passado_do_dominio
 from ..dominio.relevancia import LEXICO_VAZIO, Lexico
 
@@ -312,9 +313,10 @@ class Repositorio:
     """Cache de vocabularios, seguro para uso por varias threads."""
 
     def __init__(self, diretorio: str, links: str | None = None, trafego: str | None = None,
-                 categorias: str | None = None):
+                 categorias: str | None = None, pontocom: str | None = None):
         self._diretorio = diretorio
         self._pasta_links = links
+        self._arquivo_com = pontocom
         self._pasta_trafego = trafego
         self._pasta_categorias = categorias
         self._lock = threading.Lock()
@@ -360,6 +362,21 @@ class Repositorio:
                         if ruins:
                             saida[c.dominio] = max(ruins, key=lambda p: p.inicio).rotulo
         return saida
+
+    def pontocom(self) -> tuple[dict[str, int], dict]:
+        """
+        ({rotulo: faixa do .com do mesmo nome no grafo}, {"grafo", "total"})
+        de docs/historico/pontocom.txt (montado por arquivar_links.py). So
+        rotulo com o .com no grafo entra; sem o arquivo, ({}, {}): a lista
+        fica sem o filtro, como num clone sem o indice.
+        """
+        caminho = self._arquivo_com
+        if not caminho or not os.path.exists(caminho):
+            return {}, {}
+        with open(caminho, encoding="utf-8") as f:
+            grafo, total, achados = pontocom_do_grafo.ler(f.read())
+        faixas = {r: pontocom_do_grafo.faixa(n.harmonica) for r, n in achados.items()}
+        return faixas, ({"grafo": grafo, "total": total} if achados else {})
 
     def grafo_dos_links(self) -> str:
         """De que trimestre e o grafo do indice ("jul-set/2026"); "" sem indice."""

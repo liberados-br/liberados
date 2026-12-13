@@ -44,33 +44,85 @@ TAMANHO_SIGLA = 3       # abaixo disto quase sempre colide com sigla de empresa
 MINIMO_SUBSTRING = 4    # marca curta embutida gera falso positivo demais
 
 MARCAS = {
-    "adidas", "airbnb", "alura", "amazon", "ambev", "americanas", "amil",
-    "anthropic", "apple", "avon", "azul", "band", "banrisul", "bbb",
-    "beyonce", "bndes", "booking", "boticario", "bradesco", "brahma",
-    "brasilfoods", "brasiltelecom", "brf", "brfoods", "caixa", "casasbahia",
-    "celtics", "chatgpt", "claro", "claude", "cobasi", "coca", "copilot",
-    "correios", "coursera", "cvc", "dafiti", "decolar", "detran", "discord",
-    "disney", "drogasil", "elastic", "eletrobras", "elo", "embraer",
-    "embrapa", "embratel", "eudora", "facebook", "farm", "friboi", "gemini",
-    "globo", "gol", "google", "googles",
-    "gpt", "grammy", "groupon", "gucci", "hapvida", "heineken",
-    "hostgator", "hubspot", "ifood", "ig", "inss", "instagram", "intel",
-    "inter", "iphone", "itau", "jbs", "latam", "locaweb", "madonna",
-    "magalu", "marisa", "marvel", "mastercard", "mercadolivre",
-    "mercadopago", "motorola", "natura", "neon", "nestle", "netflix",
-    "netshoes", "nextel", "nike", "nintendo", "nubank", "nvidia", "odoo",
-    "oi", "omega", "openai", "oracle", "original", "oscar", "pacheco",
-    "pagseguro", "pepsi", "perdigao", "petrobras", "petz", "picpay", "pix",
-    "playstation", "portoseguro", "prada", "puma", "raia", "rappi",
-    "record", "renner", "riachuelo", "rihanna", "rocketseat", "rolex",
-    "sadia", "salesforce", "samsung", "santander", "sap", "sbt", "seara",
-    "sebrae", "senac", "senai", "serasa", "sesc", "sesi", "shopee",
-    "shopify", "sicoob", "sicredi", "spotify", "steam", "stone",
-    "sulamerica", "tam", "terra", "tiktok", "tim", "totvs", "trivago",
-    "twitch", "uber", "udemy", "umbler", "unilever", "unimed", "uol",
-    "vans", "visa", "vivo", "whatsapp", "wix", "xbox", "xiaomi", "youtube",
-    "zendesk",
+    "123milhas", "1win", "adidas", "adobe", "airbnb", "alibaba", "aliexpress",
+    "alura", "amazon", "ambev", "americanas", "amil", "anatel", "anthropic",
+    "anvisa", "apple", "arezzo", "avon", "azul", "bancodobrasil", "band",
+    "banrisul", "bbb", "bet365", "betano", "betnacional", "beyonce",
+    "binance", "bndes", "booking", "botafogo", "boticario", "bradesco",
+    "brahma", "brasilfoods", "brasiltelecom", "brastemp", "brf", "brfoods",
+    "budweiser", "burgerking", "c6bank", "cabify", "cacaushow", "caixa",
+    "canva", "carrefour", "casasbahia", "celtics", "chatgpt", "chevrolet",
+    "chillibeans", "cielo", "claro", "claude", "cobasi", "coca", "colgate",
+    "copilot", "corinthians", "correios", "coursera", "creditas", "cvc",
+    "dafiti", "dataprev", "decolar", "deezer", "detran", "discord", "disney",
+    "disneyplus", "drogaraia", "drogasil", "eduzz", "elastic", "electrolux",
+    "eletrobras", "elo", "embraer", "embrapa", "embratel", "estrelabet",
+    "eudora", "facebook", "farm", "fifa", "flamengo", "fleury", "fluminense",
+    "friboi", "gemini", "getnet", "globo", "globoplay", "gol", "google",
+    "googles", "govbr", "gpt", "grammy", "groupon", "gucci", "habibs",
+    "hapvida", "havaianas", "hbomax", "heineken", "honda", "hostgator",
+    "hotmart", "huawei", "hubspot", "hurb", "hyundai", "ibama", "ibge",
+    "ifood", "ig", "infinitepay", "inss", "instagram", "intel", "inter",
+    "iphone", "itau", "jbs", "kabum", "kiwify", "kopenhagen", "kwai",
+    "lacoste", "latam", "lenovo", "locaweb", "loreal", "madonna",
+    "magalu", "magazineluiza", "marisa", "marvel", "mastercard", "maxmilhas",
+    "mcdonalds", "mercadobitcoin", "mercadolivre", "mercadopago", "microsoft",
+    "mitsubishi", "mizuno", "monetizze", "motorola", "multilaser", "natura",
+    "neon", "nestle", "netflix", "netshoes", "nextel", "nike", "nintendo",
+    "nissan", "nivea", "notredame", "novibet", "nubank", "nuvemshop",
+    "nvidia", "oakley", "odoo", "oi", "olympikus", "omega", "openai",
+    "oracle", "original", "oscar", "osklen", "outback", "pacheco", "pagbank",
+    "pagseguro", "palmeiras", "panvel", "paodeacucar", "pepsi", "perdigao",
+    "petrobras", "petz", "peugeot", "picpay", "pinterest", "pix", "pixbet",
+    "playstation", "pontofrio", "porsche", "portoseguro", "prada",
+    "preventsenior", "primevideo", "puma", "quintoandar", "raia", "rappi",
+    "rayban", "receitafederal", "record", "redbull", "renault", "renner",
+    "riachuelo", "rihanna", "rocketseat", "rolex", "royalcanin", "sadia",
+    "salesforce", "samsung", "santander", "sap", "sbt", "seara", "sebrae",
+    "senac", "senai", "sephora", "serasa", "serpro", "sesc", "sesi", "shein",
+    "shopee", "shopify", "sicoob", "sicredi", "skol", "snapchat", "sony",
+    "sportingbet", "spotify", "starbucks", "steam", "stone", "subway",
+    "sulamerica", "sumup", "superbet", "tam", "telegram", "terra", "tiktok",
+    "tim", "totvs", "toyota", "tramontina", "trivago", "twitch", "twitter",
+    "uber", "udemy", "ultrafarma", "umbler", "unilever", "unimed", "uol",
+    "vans", "visa", "vivara", "vivareal", "vivo", "volkswagen", "webmotors",
+    "whatsapp", "wikipedia", "wix", "xbox", "xiaomi", "yamaha", "youtube",
+    "zapimoveis", "zendesk",
 }
+
+# Dentro de outro nome, estas nao contam: sao palavra comum, nome de gente
+# ou de lugar, ou pedaco de palavra comum. Medido na rodada de 09/09/2026
+# (125.453 nomes): "amil" estava em 326 nomes (familia, camila), "inter"
+# em 286 (internet, internacional), "terra" em 165 (terraplanagem), "raia"
+# em 117 (praia), "visa" em 122 (visagista, revisao), "uber" em 76
+# (uberlandia, uberaba), "farm" em 158 (farmacia). O nome exato continua
+# RISCO: azul.com.br e a companhia aerea.
+SO_EXATA = frozenset("""
+adobe amazon amil anatel arezzo avon azul band botafogo caixa claro claude
+cobasi coca detran embrapa eudora farm fleury fluminense globo hurb ibama
+inss intel inter itau latam marisa marvel natura neon nike odoo omega
+oracle original oscar pacheco palmeiras perdigao prada puma raia record
+riachuelo rolex sadia seara senac serpro sesc sesi sicredi sony steam stone
+terra uber umbler vans visa vivo
+""".split())
+
+# Dentro de outro nome, estas sao quase sempre a propria marca: nome
+# inventado, sem sentido em portugues. bradescosaudeodonto,
+# santanderempresarial, hapvidanotredame, tiktokcompras, maquinaspagbank:
+# o retrato do cybersquatting que o SACI-Adm devolve ao titular. Medido na
+# rodada de 09/09/2026: cada uma conferida contra todos os nomes que a
+# contem, e so ficou aqui a que nao trazia palavra alheia.
+DISTINTIVAS = frozenset("""
+1win aliexpress alibaba ambev americanas betano binance boticario bradesco
+brasiltelecom brastemp c6bank cacaushow casasbahia chatgpt chevrolet
+corinthians correios disney electrolux eletrobras facebook fifa google
+googles hapvida havaianas heineken hostgator hotmart huawei hyundai
+instagram magazineluiza mercadolivre microsoft mitsubishi motorola
+netflix netshoes nissan nuvemshop olympikus pagbank pagseguro petrobras
+picpay pixbet renault samsung santander sebrae shopee spotify sportingbet
+telegram tiktok totvs toyota udemy unimed volkswagen whatsapp
+xiaomi youtube
+""".split())
 
 # variacoes obvias de marca: typosquatting
 TYPOS = [
@@ -82,6 +134,13 @@ TYPOS = [
     (re.compile(r"^(net[fl]+ix)$"), "netflix"),
     (re.compile(r"^(nubanc?k?)$"), "nubank"),
 ]
+
+
+def _embutidas(nome: str) -> list[str]:
+    """As marcas que aparecem dentro do nome, sem ser o nome inteiro."""
+    return sorted(m for m in MARCAS
+                  if len(m) >= MINIMO_SUBSTRING and m not in SO_EXATA
+                  and m in nome and nome != m)
 
 
 def avaliar(rotulo: str, *, sites_populares=None, e_palavra=None) -> Avaliacao:
@@ -116,9 +175,11 @@ def avaliar(rotulo: str, *, sites_populares=None, e_palavra=None) -> Avaliacao:
                          f"o .com e site popular (Tranco #{posicao:,}), "
                          f"provavel marca".replace(",", "."))
 
-    # marca embutida no meio do nome: lojanike, cursoudemy, creditogpt
-    embutidas = sorted(m for m in MARCAS
-                       if len(m) >= MINIMO_SUBSTRING and m in nome and nome != m)
+    # marca embutida no meio do nome: bradescosaude, cursoudemy, myappleshop
+    embutidas = _embutidas(nome)
+    distintivas = [m for m in embutidas if m in DISTINTIVAS]
+    if distintivas:
+        return Avaliacao(Risco.RISCO, f"contem a marca {distintivas[0]}")
     if embutidas:
         return Avaliacao(Risco.ATENCAO, f"contem marca: {embutidas[0]}")
 
@@ -148,7 +209,7 @@ def parece_marca(rotulo: str) -> bool:
         return True
     if any(padrao.match(nome) for padrao, _ in TYPOS):
         return True
-    return any(len(m) >= MINIMO_SUBSTRING and m in nome and nome != m for m in MARCAS)
+    return bool(_embutidas(nome))
 
 
 def parece_marca_dominio(dominio: str) -> bool:

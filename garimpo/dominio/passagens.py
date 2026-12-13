@@ -6,9 +6,10 @@ Camada de dominio: funcoes puras, sem rede e sem disco.
 
 POR QUE SO QUEM PASSOU DUAS VEZES OU MAIS
 
-As 87 listas guardadas desde 2017 tem 9,2 milhoes de nomes distintos: o
-indice completo daria 216 MB, grande demais para o git e para o site.
-Quem passou duas vezes ou mais sao 1,06 milhao de nomes e 28 MB, e e o dado
+As 109 listas guardadas desde 2017 tem 11,5 milhoes de nomes distintos: o
+indice completo seria grande demais para o git e para o site. Quem passou
+duas vezes ou mais sao 1,46 milhao de nomes e 38 MB (medido em
+02/10/2026), e e o dado
 que diz algo que o RDAP nao diz: o titular ja deixou esse nome vencer antes.
 Uma passagem so, quase sempre, e a propria rodada de agora travando.
 

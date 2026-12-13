@@ -107,7 +107,7 @@ ROTULOS = {
     Classe.QUENTE: "nomes em disputa ou no topo da lista",
     Classe.LEILAO: "leilão aberto (a situação vem da lista oficial)",
     Classe.FRIO: "o restante, reconsultado quando sobra tempo",
-    Classe.FIXO: "já saiu da rodada (registrado ou livre)",
+    Classe.FIXO: "já saiu da rodada (registrado, ou livre de nota baixa)",
 }
 
 # O intervalo entre execucoes agendadas da varredura. Entra em duas contas da
@@ -145,7 +145,22 @@ LIMITE_QUENTE = 200
 
 _EM_LIBERACAO = (Situacao.LIBERACAO_LIVRE, Situacao.LIBERACAO_DISPUTADA, None)
 _FORA_DA_RODADA = (Situacao.REGISTRADO, Situacao.LIVRE, Situacao.INDISPONIVEL,
-                   Situacao.AGUARDANDO_LIBERACAO, Situacao.LIVRE_COM_TICKET)
+                   Situacao.AGUARDANDO_LIBERACAO)
+# Pedido pendente (status 1) esta fora da rodada, mas nao e fim de historia:
+# o pedido vira registro quando e pago ou cai e o nome fica livre, em dias
+# (R13). Como FIXO ele nunca era relido: em 01/10/2026 havia 44 nomes com o
+# pedido de 16/09 ainda "pendente" no site, e os tres conferidos ao vivo ja
+# tinham virado livre ou registrado. FRIO entra na fila de releitura, que
+# fora da rodada e curta.
+_TRANSITORIOS = (Situacao.LIVRE_COM_TICKET,)
+# Livre tambem nao e fim de historia: qualquer um pode pedir o registro, e o
+# pedido comum chega em dias. cagada.com.br leu livre em 30/09/2026 e, sem
+# releitura, seguiu "livre" no site com 2 pedidos na fila desde 01/10 e 02/10
+# (R13). Com nota a partir daqui ele entra no FRIO, mais antigo primeiro.
+# O corte e o orcamento: ~195 consultas por execucao de 7 min e 4 execucoes
+# por dia; em 04/10/2026 eram 1.197 livres com nota >= 55 (uma volta em ~1,5
+# dia) contra 14.828 com >= 45 (~19 dias, o que nao avisa nada a tempo).
+NOTA_RELER_LIVRE = 55
 
 
 @dataclass(frozen=True)
@@ -231,8 +246,12 @@ def classificar(itens: list[Item],
     em_liberacao: list[Item] = []
     for item in itens:
         situacao = com_leilao_anunciado(item.situacao, item.em_leilao)
-        if situacao in _FORA_DA_RODADA:
+        if situacao is Situacao.LIVRE and item.nota >= NOTA_RELER_LIVRE:
+            classes[item.dominio] = Classe.FRIO
+        elif situacao in _FORA_DA_RODADA:
             classes[item.dominio] = Classe.FIXO
+        elif situacao in _TRANSITORIOS:
+            classes[item.dominio] = Classe.FRIO
         elif situacao is Situacao.COMPETITIVO:
             classes[item.dominio] = Classe.LEILAO
         elif situacao in _EM_LIBERACAO:

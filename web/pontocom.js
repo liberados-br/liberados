@@ -13,7 +13,17 @@
  *     interruptor esta desligado;
  *   - a ficha do .com, um dialogo como o de "quem disputa": registrador,
  *     datas, travas, servidores de nome (e se parecem vitrine de venda) e,
- *     buscado so ao abrir, o titular como o registrador publica.
+ *     buscado so ao abrir, o titular como o registrador publica;
+ *   - o filtro ".com agora" da lista (site_modelo/lista): a lista le o
+ *     estado de cada nome (estadoDoNome), ouve 'pontocom:mudou' a cada
+ *     resultado e chama ampliar(dominios) com a lista filtrada, na ordem
+ *     dela. ampliar confere os proximos LIMITE ainda nao conferidos e o
+ *     botao [data-pontocom-mais] pede outros tantos: o filtro nunca finge
+ *     que conferiu a lista inteira, o texto do lote diz quantos faltam;
+ *   - na ficha, "Na web": se o .com esta no grafo de links do CommonCrawl
+ *     (garimpo/dominio/pontocom.py). Nao e consulta: a faixa vem da linha da
+ *     lista (botao(dominio, naWeb)) e o grafo e o total, de PontoCom.grafo,
+ *     que a lista preenche com o `grafo_com` do dados.json.
  *
  * A regra de desenho e a do disputa.js: a consulta sai do navegador de quem
  * olha, so quando a pessoa pede (ligar o interruptor ou abrir a ficha). Nada
@@ -87,6 +97,9 @@
   const A_VENDA = /for sale|hugedomains/i;
 
   const PARALELO = 2;
+  // por toque no filtro ou no "conferir mais": 200 consultas seguidas sem
+  // nenhum 429, medido em 15/09/2026 (F7)
+  const LIMITE = 200;
   const VALIDADE = 12 * 3600 * 1000;       // o resultado guardado no aparelho vale 12 h
   const CHAVE_LIGADO = 'pontocom:ligado';
   const CHAVE_CACHE = 'pontocom:v1';
@@ -98,6 +111,9 @@
   let parado = null;              // Set dos fqdns de um lote que parou num erro
   let dialogo = null;
   let aberto = null;              // o .com cuja ficha esta na tela
+  let abertoNaWeb = 0;            // a faixa dele no grafo (0 fora, 1 no grafo, 2 muito citado)
+  let ampliacao = null;           // os .com da lista filtrada, na ordem dela, enquanto o filtro vale
+  const fqdnDe = new Map();       // "nome.com.br" -> "nome.com" ('' se nao serve): rotulo() cria um URL
 
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -116,9 +132,15 @@
    * punycode se tiver acento (o URL do navegador converte), ou '' se nao
    * servir de nome. "Vacina.app.br" -> "vacina"; "café.com.br" -> "xn--caf-dma".
    */
+  const ROTULO_SIMPLES = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
   function rotulo(dominio) {
     const bruto = String(dominio || '').trim().toLowerCase().split('.')[0];
     if (!bruto) return '';
+    // So letra, numero e hifen: e o que o URL devolveria, sem monta-lo. Com a
+    // rodada inteira na lista (157 mil nomes), criar um URL por nome somava
+    // ~1,9 s de uma tarefa so num celular (CPU 4x, medido em 12/10/2026) e a
+    // pagina ficava sem responder ao abrir.
+    if (ROTULO_SIMPLES.test(bruto)) return bruto;
     let host;
     try {
       host = new URL(`http://${bruto}.${TLD}`).hostname;
@@ -126,7 +148,7 @@
       return '';
     }
     const nome = host.slice(0, -(TLD.length + 1));
-    return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(nome) ? nome : '';
+    return ROTULO_SIMPLES.test(nome) ? nome : '';
   }
 
   /** O sufixo de dois rotulos de um servidor de nome: "ns1.afternic.com" -> "afternic.com". */
@@ -247,12 +269,16 @@
     return r;
   }
 
+  // as frases passam pelo dicionario do idioma (traducao.js, so em /en/ e /es/);
+  // sem ele, saem como estao
+  const tr = (s) => (window.Traducao && window.Traducao.texto(s)) || s;
+
   function textoDoResumo(r) {
-    const lista = (xs) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? ` e mais ${xs.length - 5}` : '');
-    const partes = [r.livres.length ? `${r.livres.length} com .com livre (${lista(r.livres)})` : 'nenhum .com livre'];
-    if (r.caindo.length) partes.push(`${r.caindo.length} caindo (${lista(r.caindo)})`);
-    if (r.aVenda) partes.push(`${r.aVenda} ${r.aVenda === 1 ? 'parece' : 'parecem'} à venda`);
-    return `${r.total} ${r.total === 1 ? 'nome conferido' : 'nomes conferidos'}: ${partes.join('; ')}.`;
+    const lista = (xs) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? ` ${tr(`e mais ${xs.length - 5}`)}` : '');
+    const partes = [r.livres.length ? tr(`${r.livres.length} com .com livre (${lista(r.livres)})`) : tr('nenhum .com livre')];
+    if (r.caindo.length) partes.push(tr(`${r.caindo.length} caindo (${lista(r.caindo)})`));
+    if (r.aVenda) partes.push(tr(`${r.aVenda} ${r.aVenda === 1 ? 'parece' : 'parecem'} à venda`));
+    return `${tr(r.total === 1 ? '1 nome conferido' : `${r.total} nomes conferidos`)}: ${partes.join('; ')}.`;
   }
 
   // ----------------------------------------------------------- adaptador
@@ -279,6 +305,30 @@
     if (status === 429) return { estado: 'erro', mensagem: 'o registro do .com pediu uma pausa; espere alguns minutos' };
     if (status !== 200 && status !== 404) return { estado: 'erro', mensagem: `o registro do .com respondeu ${status}` };
     return ler(status, json);
+  }
+
+  /** O .com de um nome .br, guardado: a lista pergunta por ~125 mil a cada resultado. */
+  function comDe(dominio) {
+    let f = fqdnDe.get(dominio);
+    if (f === undefined) {
+      // o nome que a lista manda ja vem em minusculas e sem espaco: se o
+      // rotulo e simples, nem passa pelo rotulo() (trim, minusculas, split)
+      const ponto = dominio.indexOf('.');
+      const direto = ponto < 0 ? dominio : dominio.slice(0, ponto);
+      const nome = ROTULO_SIMPLES.test(direto) ? direto : rotulo(dominio);
+      f = nome ? `${nome}.${TLD}` : '';
+      fqdnDe.set(dominio, f);
+    }
+    return f;
+  }
+
+  /** O estado ja conferido do .com de `dominio` ('livre', 'a_venda'...), ou '' se nao ha. */
+  function estadoDoNome(dominio) {
+    // sem nenhum .com conferido nao ha o que procurar: a lista pergunta por
+    // todos os nomes a cada pintura, e na rodada inteira sao 157 mil
+    if (!estados.size) return '';
+    const e = estados.get(comDe(dominio));
+    return e && !(e instanceof Promise) ? e.estado : '';
   }
 
   // ---------------------------------------------------------------- cache
@@ -323,6 +373,8 @@
       estados.set(fqdn, e);
       repintar(fqdn);
       if (e.estado !== 'erro') gravarCache();
+      // a lista refaz o filtro ".com agora" e as contagens
+      document.dispatchEvent(new CustomEvent('pontocom:mudou', { detail: { fqdn } }));
       return e;
     });
     estados.set(fqdn, pedido);
@@ -389,7 +441,7 @@
   let nomesDePais = null;
   const pais = (cc) => {
     try {
-      nomesDePais = nomesDePais || new Intl.DisplayNames(['pt-BR'], { type: 'region' });
+      nomesDePais = nomesDePais || new Intl.DisplayNames([document.documentElement.lang || 'pt-BR'], { type: 'region' });
       return nomesDePais.of(cc) || cc;
     } catch (e) {
       return cc;
@@ -410,14 +462,15 @@
    * desenhada; o CSS a esconde enquanto o interruptor esta desligado. So le
    * o cache; quem consulta e o lote ou a ficha.
    */
-  function botao(dominio) {
+  function botao(dominio, naWeb = 0) {
     const nome = rotulo(dominio);
     if (!nome) return '';
     const fqdn = `${nome}.${TLD}`;
     const e = estados.get(fqdn);
     const chave = !e || e instanceof Promise ? 'espera' : e.estado;
     const [texto, falado] = ROTULOS[chave];
-    return `<button type="button" class="pontocom pontocom-${chave}" data-com="${esc(fqdn)}"`
+    const web = naWeb ? ` data-web="${Number(naWeb)}"` : '';
+    return `<button type="button" class="pontocom pontocom-${chave}" data-com="${esc(fqdn)}"${web}`
       + ` title="${esc(`${fqdn}: ${falado}. Toque para ver a ficha.`)}">${esc(texto)}`
       + `<span class="sr-apenas">: ${esc(falado)}; abrir a ficha de ${esc(fqdn)}</span></button>`;
   }
@@ -429,7 +482,8 @@
     const tinhaFoco = Boolean(ativo && ativo.matches && ativo.matches(seletor));
     for (const el of document.querySelectorAll(seletor)) {
       const molde = document.createElement('template');
-      molde.innerHTML = botao(fqdn).trim();
+      // a faixa no grafo vem da linha da lista, nao do cache: passa adiante
+      molde.innerHTML = botao(fqdn, el.dataset.web).trim();
       el.replaceWith(molde.content);
     }
     if (tinhaFoco) {
@@ -441,10 +495,24 @@
 
   // ---- interruptor e lote
 
-  let ligado = lerArmazenado(CHAVE_LIGADO) === '1';
+  // ligada por padrao desde 04/10/2026: so fica desligada
+  // para quem a desligou, e essa escolha fica no aparelho
+  let ligado = lerArmazenado(CHAVE_LIGADO) !== '0';
 
-  function status(texto) {
+  /**
+   * O texto visivel do lote. `falar` copia o texto para a regiao viva
+   * escondida ([data-pontocom-anuncio]): so o inicio e o fim do lote, nunca
+   * o "3 de 56" de cada nome, que o leitor de tela leria sem parar.
+   */
+  function status(texto, falar = false) {
     for (const el of document.querySelectorAll('[data-pontocom-status]')) el.textContent = texto;
+    if (falar) anunciar(texto);
+  }
+
+  function anunciar(texto) {
+    for (const el of document.querySelectorAll('[data-pontocom-anuncio]')) {
+      if (el.textContent !== texto) el.textContent = texto;
+    }
   }
 
   function pintarInterruptor() {
@@ -470,7 +538,18 @@
   async function varrer(forcarErros) {
     if (!ligado) return;
     const fqdns = naTela();
-    if (!fqdns.length) return;
+    // o lote da pagina so vale para o que esta na tela: busca, filtro ou
+    // pagina que tira os nomes dele da tela para o resto (o do ampliar()
+    // segue, os nomes dele quase nunca estao na tela). Sem isso, uma busca
+    // sem resultado deixava "conferindo o .com: 89 de 139" com a lista vazia
+    if (lote && lote.daPagina) {
+      const tela = new Set(fqdns);
+      if (![...lote.fqdns].every((f) => tela.has(f))) { geracao++; lote = null; }
+    }
+    if (!fqdns.length) {
+      if (!lote && !ampliacao) status('', true);
+      return;
+    }
     if (forcarErros) parado = null;
     const faltam = fqdns.filter((f) => {
       if (parado && parado.has(f)) return false;
@@ -478,19 +557,85 @@
       return forcarErros ? (!e || e.estado === 'erro') : !e;
     });
     if (!faltam.length) {
-      if (!lote && !parado) status(textoDoResumo(resumo(fqdns)));
+      // o observer passa por aqui a cada repintura da tabela: so fala
+      // quando a pessoa acabou de ligar o interruptor. Com o filtro ".com
+      // agora", o resumo e o da lista filtrada, nao o da pagina
+      if (!lote && !parado) status(textoAgora(fqdns), forcarErros === true);
       return;
     }
     if (lote && faltam.every((f) => lote.fqdns.has(f))) return;
-    const meu = { fqdns: new Set(faltam) };
+    const meu = { fqdns: new Set(faltam), daPagina: true };
     lote = meu;
-    status(`conferindo o .com de ${faltam.length} ${faltam.length === 1 ? 'nome' : 'nomes'}…`);
+    status(`conferindo o .com de ${faltam.length} ${faltam.length === 1 ? 'nome' : 'nomes'}…`, true);
     const r = await conferirLote(faltam, (feitos, total) => status(`conferindo o .com: ${feitos} de ${total}…`));
     if (lote === meu) lote = null;
     if (r.cancelado) return;
     if (r.parou) parado = new Set([...(parado || []), ...meu.fqdns]);
-    const final = textoDoResumo(resumo(naTela()));
-    status(r.parou ? `Parou: ${r.parou}. ${final}` : final);
+    const final = textoAgora(naTela());
+    status(r.parou ? `Parou: ${r.parou}. ${final}` : final, true);
+  }
+
+  /** O resumo que vale agora: o da lista filtrada, se ha uma, ou o da pagina. */
+  function textoAgora(daPagina) {
+    return ampliacao ? textoDaLista() : textoDoResumo(resumo(daPagina));
+  }
+
+  /** Os .com da lista filtrada que ainda nao tem resultado (erro tem, e fica de fora). */
+  const naoConferidos = () => (ampliacao || []).filter((f) => !estados.get(f));
+
+  function textoDaLista() {
+    const restam = naoConferidos().length;
+    const fim = restam
+      ? ` Faltam ${restam.toLocaleString('pt-BR')} desta lista.`
+      : ' Todos os nomes desta lista foram conferidos.';
+    return textoDoResumo(resumo(ampliacao)) + fim;
+  }
+
+  /** "conferir mais 200": so com a lista filtrada, sem lote andando e com o que conferir. */
+  function pintarMais() {
+    const restam = ligado && ampliacao && !lote ? naoConferidos().length : 0;
+    for (const el of document.querySelectorAll('[data-pontocom-mais]')) {
+      el.hidden = !restam;
+      el.textContent = `conferir mais ${Math.min(LIMITE, restam)}`;
+    }
+  }
+
+  /**
+   * O filtro ".com agora" da lista: `dominios` e a lista filtrada (sem ele),
+   * na ordem da tela; confere os proximos LIMITE sem resultado, PARALELO
+   * por vez e parando no primeiro erro. Quem ja deu erro fica de fora (senao
+   * o "conferir mais" pararia de novo no mesmo nome); ligar o interruptor de
+   * novo refaz os erros. Sem `dominios`, o filtro saiu: o resumo volta a ser
+   * o da pagina.
+   */
+  async function ampliar(dominios) {
+    const fqdns = (dominios || []).map(comDe).filter(Boolean);
+    ampliacao = fqdns.length ? [...new Set(fqdns)] : null;
+    if (!ligado || !ampliacao) {
+      // o filtro saiu: o lote dele para (o observer refaz o da pagina)
+      if (!ampliacao && lote) { geracao++; lote = null; }
+      pintarMais();
+      if (ligado && !lote) status(textoAgora(naTela()));
+      return;
+    }
+    const fila = naoConferidos().slice(0, LIMITE);
+    if (!fila.length) {
+      pintarMais();
+      status(textoDaLista(), true);
+      return;
+    }
+    // o lote e deste filtro: o observer (varrer) ve `lote` e nao escreve por cima
+    const meu = { fqdns: new Set(fila) };
+    lote = meu;
+    pintarMais();
+    status(`conferindo o .com de ${fila.length} ${fila.length === 1 ? 'nome' : 'nomes'} desta lista…`, true);
+    const r = await conferirLote(fila, (feitos, total) => status(`conferindo o .com desta lista: ${feitos} de ${total}…`));
+    if (lote === meu) lote = null;
+    if (r.cancelado) return;
+    pintarMais();
+    document.dispatchEvent(new CustomEvent('pontocom:lote'));
+    const final = ampliacao ? textoDaLista() : textoDoResumo(resumo(naTela()));
+    status(r.parou ? `Parou: ${r.parou}. ${final}` : final, true);
   }
 
   function alternar() {
@@ -503,8 +648,12 @@
       geracao++;
       lote = null;
       parado = null;
-      status('');
+      ampliacao = null;
+      status('', true);
     }
+    pintarMais();
+    // a lista mostra ou esconde o filtro ".com agora"
+    document.dispatchEvent(new CustomEvent('pontocom:alternado', { detail: { ligado } }));
   }
 
   // A tabela e redesenhada a cada filtro, pagina ou busca: com o interruptor
@@ -512,9 +661,12 @@
   let agendado = null;
   new MutationObserver((mudancas) => {
     if (!ligado) return;
-    const chegouPilula = mudancas.some((m) => [...m.addedNodes].some((n) => n.nodeType === 1
-      && (n.matches('[data-com]') || n.querySelector('[data-com]'))));
-    if (!chegouPilula) return;
+    // pilula que sai conta tanto quanto a que chega: a busca sem resultado
+    // so tira (so [data-com]; o botao da ficha e data-com-ficha, de proposito)
+    const pilula = (n) => n.nodeType === 1 && (n.matches('[data-com]') || n.querySelector('[data-com]'));
+    const mexeu = mudancas.some((m) => [...m.addedNodes].some(pilula)
+      || [...(m.removedNodes || [])].some(pilula));
+    if (!mexeu) return;
     clearTimeout(agendado);
     agendado = setTimeout(varrer, 150);
   }).observe(document.body, { childList: true, subtree: true });
@@ -557,6 +709,24 @@
   const pendente = (texto) => `<span class="disputa-pendente">${esc(texto)}</span>`;
   const linhaDaFicha = (termo, valor) => (valor ? `<dt>${esc(termo)}</dt><dd>${valor}</dd>` : '');
 
+  /**
+   * "Na web": o .com no grafo de links do CommonCrawl, com o trimestre e o
+   * total de dominios (data e denominador). Fora do grafo, nada: o
+   * CommonCrawl amostra a web, e "nao vi" nao e "nao existe".
+   */
+  function textoNaWeb(faixa) {
+    const g = api.grafo;
+    if (!faixa || !g || !g.grafo || !g.total) return '';
+    const total = `${(g.total / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} milhões`;
+    const fonte = pendente(`(mapa de links do CommonCrawl, ${g.grafo})`);
+    // a faixa 2 a 6 e um corte por ordem de grandeza (garimpo/dominio/pontocom.py)
+    const topo = { 6: 'os 100 domínios', 5: 'os 1 mil domínios', 4: 'os 10 mil domínios', 3: 'os 100 mil domínios',
+                   2: 'o 1 milhão de domínios' }[Number(faixa)];
+    return topo
+      ? `entre ${topo} mais citados da web, de ${esc(total)} ${fonte}`
+      : `aparece no mapa de links da web, de ${esc(total)} de domínios ${fonte}`;
+  }
+
   function textoDoDono(t) {
     if (!t) return '';
     if (t instanceof Promise) return pendente('consultando o registrador…');
@@ -570,6 +740,28 @@
       return 'oculto por um serviço de privacidade' + (t.organizacao ? ` ${pendente(`(${t.organizacao})`)}` : '');
     }
     return [...new Set([t.nome, t.organizacao].filter(Boolean))].map(esc).join(' · ');
+  }
+
+  /*
+   * Onde registrar o .com livre: tres registradores que a pessoa comum
+   * reconhece, com site em portugues, preco em reais e a busca do nome ja
+   * preenchida (04/10/2026). A ordem e de quem e mais conhecido no Brasil,
+   * nunca de comissao; quem quer comparar preco e renovacao vai a
+   * /onde-registrar-dominio-com/. A HostGator ficou de fora porque a busca
+   * dela nao aceita o nome no endereco. O link passa por /ir/, que conta o
+   * clique sem cookie; .com.br nunca entra aqui (vai ao Registro.br).
+   */
+  const REGISTRAR_COM = [
+    ['godaddy', 'GoDaddy'], ['hostinger', 'Hostinger'], ['locaweb', 'Locaweb'],
+  ];
+
+  function linksParaRegistrar(fqdn) {
+    if (!/\.com$/.test(fqdn)) return '';
+    const links = REGISTRAR_COM.map(([id, nome]) =>
+      `<a class="pontocom-link" href="/ir/${id}?nome=${encodeURIComponent(fqdn)}" target="_blank" rel="noopener nofollow">${esc(nome)}<span aria-hidden="true"> ↗</span></a>`);
+    return '<span class="pontocom-links pontocom-registrar">'
+      + '<span class="pontocom-registrar-rotulo">Registrar em</span>' + links.join('')
+      + '<a class="pontocom-link" href="/onde-registrar-dominio-com/">comparar preços</a></span>';
   }
 
   function pintarFicha() {
@@ -594,6 +786,9 @@
       acoes.push('<button type="button" class="conferir" data-pontocom-tentar>tentar de novo</button>');
     } else if (e.estado === 'livre') {
       resumoHtml = `<strong>Ninguém registrou ${esc(fqdn)}.</strong> Dá para registrar hoje, em qualquer registrador de .com.`;
+      // livre e ainda no mapa de links: o .com caiu e a web segue apontando
+      fichaHtml = linhaDaFicha('Na web', textoNaWeb(abertoNaWeb));
+      acoes.push(linksParaRegistrar(fqdn));
     } else {
       resumoHtml = {
         a_venda: `<strong>Tem dono e parece à venda:</strong> aponta para a vitrine ${esc(e.vitrine)}. `
@@ -616,6 +811,7 @@
         linhaDaFicha('Servidores de nome', e.servidores.length
           ? e.servidores.map(esc).join(', ') + leitura
           : 'nenhum: o nome não aponta para lugar nenhum'),
+        linhaDaFicha('Na web', textoNaWeb(abertoNaWeb)),
       ].join('');
       // links de texto (saem do site), nao botoes: o unico botao e o Fechar
       acoes.push('<span class="pontocom-links">'
@@ -630,8 +826,9 @@
     dialogo.querySelector('#pontocom-acoes').innerHTML = acoes.join('');
   }
 
-  async function abrir(fqdn) {
+  async function abrir(fqdn, naWeb = 0) {
     aberto = fqdn;
+    abertoNaWeb = Number(naWeb) || 0;
     const d = montar();
     pintarFicha();
     if (!d.open) d.showModal();
@@ -649,10 +846,13 @@
     const pilula = ev.target.closest('button[data-com]');
     if (pilula) {
       ev.preventDefault();
-      abrir(pilula.dataset.com);
+      abrir(pilula.dataset.com, pilula.dataset.web);
     } else if (ev.target.closest('[data-pontocom-alternar]')) {
       ev.preventDefault();
       alternar();
+    } else if (ev.target.closest('[data-pontocom-mais]') && ampliacao) {
+      ev.preventDefault();
+      ampliar(ampliacao);
     }
   });
 
@@ -660,8 +860,16 @@
   pintarInterruptor();
   if (ligado) setTimeout(varrer, 0);
 
-  window.PontoCom = {
+  // `grafo`: {grafo, total} do dados.json (grafo_com), posto pela lista
+  const api = {
     botao, abrir, conferir, conferirLote, alternar,
-    rotulo, ler, lerTitular, permitido, travas, resumo, textoDoResumo,
+    rotulo, ler, lerTitular, permitido, travas, resumo, textoDoResumo, textoNaWeb,
+    estadoDoNome, ampliar,
+    ligado: () => ligado,
+    conferindo: () => Boolean(lote),
+    restam: () => naoConferidos().length,
+    LIMITE,
+    grafo: null,
   };
+  window.PontoCom = api;
 })();

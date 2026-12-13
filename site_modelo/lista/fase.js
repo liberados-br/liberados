@@ -3,18 +3,76 @@ import { SS, estado, iLeilao } from './estado.js';
 import { horaDeBrasilia } from './linha.js';
 import { FUSO, agoraDaPagina, agoraMs, horaCurta, num } from './util.js';
 
+// O Momento da Linha do tempo (web/linha-do-tempo.js, ADR 0003) para a linha
+// do instantaneo: a mesma conta do build. Guardado por segundo, porque os
+// filtros perguntam nome por nome e os marcos caem em segundos inteiros.
+const guardado = { linha: undefined, segundo: NaN, momento: null };
+
+/** Em que ponto da rodada do instantaneo o relogio da pagina esta; null sem linha. */
+function momento() {
+  const linha = estado.dados && estado.dados.linha;
+  const agora = agoraMs();
+  const segundo = Math.floor(agora / 1000);
+  if (linha !== guardado.linha || segundo !== guardado.segundo) {
+    guardado.linha = linha;
+    guardado.segundo = segundo;
+    try {
+      guardado.momento = linha && window.LinhaDoTempo ? window.LinhaDoTempo.em(linha, agora) : null;
+    } catch (e) {
+      guardado.momento = null;     // linha invalida: como sem linha
+    }
+  }
+  return guardado.momento;
+}
+
 /** A rodada do instantaneo ja fechou (assentando ou entre rodadas)? */
 function rodadaFechada() {
-  const fim = estado.dados && estado.dados.rodada && estado.dados.rodada.fim;
-  const quando = fim ? new Date(fim) : null;
-  return Boolean(quando && !isNaN(quando) && quando <= agoraDaPagina());
+  const m = momento();
+  return Boolean(m) && m.fase === 'fechada';
+}
+
+/**
+ * O relogio ja passou do fechamento, mas o instantaneo e de antes dele (ou
+ * dele): as leituras sao as ultimas da rodada aberta, e o resultado so chega
+ * com o build seguinte, que o cron leva horas para fazer.
+ */
+function instantaneoDeAntesDoFim(geradoEm, fim, agora) {
+  const gerado = Date.parse(geradoEm);
+  const fecha = Date.parse(fim);
+  return !isNaN(gerado) && !isNaN(fecha) && gerado <= fecha && fecha <= agora;
+}
+
+/*
+ * Os passos do HTML sao os da fase do build. Pagina da rodada aberta vista
+ * depois do fechamento: o build deixou prontos os da rodada fechada
+ * (#p-passos-fechada, paginas.passos_depois_do_fechamento), os mesmos que o
+ * build seguinte grava, e eles entram no lugar dos que mandam se candidatar.
+ */
+function trocarPassosDepoisDoFechamento() {
+  const molde = document.querySelector('#p-passos-fechada');
+  const passos = document.querySelector('#p-passos');
+  if (!molde || !passos || !molde.content || !molde.content.childElementCount) return;
+  passos.replaceChildren(molde.content.cloneNode(true));
+  // as datas desses passos sao as da regra: a ressalva tambem
+  const nota = document.querySelector('#p-relogio-nota');
+  if (nota && nota.textContent && molde.dataset.nota) nota.textContent = molde.dataset.nota;
+  molde.remove();
 }
 
 /** A lista da rodada ja saiu e as candidaturas ainda nao abriram? */
 function antesDaAbertura() {
-  const inicio = estado.dados && estado.dados.rodada && estado.dados.rodada.inicio;
-  const quando = inicio ? new Date(inicio) : null;
-  return Boolean(quando && !isNaN(quando) && agoraDaPagina() < quando);
+  const m = momento();
+  return Boolean(m) && m.fase === 'lista';
+}
+
+/**
+ * A fase da rodada no vocabulario do Desfecho (web/desfecho.js): 'lista',
+ * 'aberta' ou 'fechada', pela Linha do tempo do instantaneo (sem ela, 'aberta'). O unico ponto que o desfecho de uma linha le para saber a
+ * fase; os filtros chamam isto nome por nome.
+ */
+function faseDoDesfecho() {
+  if (rodadaFechada()) return 'fechada';
+  return antesDaAbertura() ? 'lista' : 'aberta';
 }
 
 /*
@@ -38,35 +96,40 @@ function aConferir() {
  * (para leitor de tela) e, so quando a informacao vira noticia, um texto
  * curto para aparecer na tela. Fora dessas horas a regua fala sozinha.
  */
-const HORAS_DE_AVISO = 48;      // a partir daqui o prazo vira noticia
+const HORAS_DE_AVISO = 48;      // a partir daqui o prazo vira noticia (o marco `aviso` da linha)
 const DIA = 24;
 
-function faseDaRodada(inicio, fim, agora = agoraDaPagina()) {
-  if (!fim) return null;
-  const abertura = inicio ? new Date(inicio) : null;
-  const fechamento = new Date(fim);
-  if (isNaN(fechamento)) return null;
-
+/**
+ * A etapa vem da Linha do tempo (`linha`, o canal do dados.json); aqui so as
+ * frases e a regua. `agora` em ms. Sem linha, ou com uma invalida, null.
+ */
+function faseDaRodada(linha, agora = agoraMs()) {
+  if (!linha || !window.LinhaDoTempo) return null;
+  let m;
+  try {
+    m = window.LinhaDoTempo.em(linha, agora);
+  } catch (e) {
+    return null;
+  }
+  const abertura = new Date(m.rodada.abre);
+  const fechamento = new Date(m.rodada.fecha);
   const horas = (fechamento - agora) / 3600000;
-  const janela = abertura && !isNaN(abertura)
-    ? (fechamento - abertura) / 3600000 : 7 * DIA;
-  const decorrido = Math.min(1, Math.max(0, 1 - horas / janela));
+  const decorrido = Math.min(1, Math.max(0, (agora - abertura) / (fechamento - abertura)));
 
   // sempre em horario de Brasilia: e o do Registro.br e o do resto da pagina
   const diaDe = (d) => d.toLocaleDateString('pt-BR',
     { day: '2-digit', month: '2-digit', timeZone: FUSO });
   const dia = diaDe(fechamento);
-  const hora = fechamento.toLocaleTimeString('pt-BR',
-    { hour: '2-digit', minute: '2-digit', timeZone: FUSO });
+  const hora = horaCurta(fechamento);
 
-  // quanto falta, por extenso: "3 dias", "5 h", "menos de uma hora"
-  const falta = horas > HORAS_DE_AVISO ? `${Math.round(horas / DIA)} dias`
-    : horas < 1 ? 'menos de uma hora' : `${Math.round(horas)} h`;
+  // quanto falta, por extenso: "3 dias", "5 h", "menos de uma hora". Para
+  // baixo, como a contagem (#relogio): com 6 dias e 18 h, "6 dias", nunca 7
+  const falta = window.LinhaDoTempo.falta(Math.max(0, horas * 3600));
   const quanto = { dia, hora, falta };
 
   // A lista nova saiu (dois dias antes) e a rodada ainda nao abriu: as datas
   // ja sao as dela, mas ninguem consegue se candidatar
-  if (abertura && !isNaN(abertura) && agora < abertura) {
+  if (m.fase === 'lista') {
     const mes = MESES_EXTENSO[Number(abertura.toLocaleDateString('en-CA',
       { timeZone: FUSO }).slice(5, 7)) - 1];
     const abre = diaDe(abertura);
@@ -79,22 +142,27 @@ function faseDaRodada(inicio, fim, agora = agoraDaPagina()) {
               + '(horário de Brasília).',
     };
   }
-  if (horas > HORAS_DE_AVISO) {
+  if (m.etapa === 'aberta') {
     return {
       ...quanto, fase: 'aberta', decorrido,
       completo: `Rodada aberta, fecha em ${falta}, `
               + `dia ${dia} às ${hora} (horário de Brasília). Candidaturas ainda valem.`,
     };
   }
-  if (horas > 0) {
+  if (m.fase === 'aberta') {      // fim e ultimas_horas: as 48 h antes do fechamento
     return {
       ...quanto, fase: 'fim', decorrido,
-      curto: `fecha em ${falta}`,
+      // "ultimas horas" so abaixo de 24 h, quando a contagem entra na reta
+      // final (relogio.js); com 47 h a frase fica sem rotulo
+      rotulo: m.etapa === 'ultimas_horas' ? 'Últimas horas' : '',
+      // no cabecalho, "fecha em minutos" na ultima hora: "fecha em menos de
+      // uma hora" nao cabe no lugar que o extra.css guarda para o prazo
+      curto: horas < 1 ? 'fecha em minutos' : `fecha em ${falta}`,
       completo: `Rodada aberta, mas fecha em ${falta}, dia ${dia} às ${hora} (horário de Brasília).`,
     };
   }
   // a atribuicao nao e instantanea: leva algumas horas para assentar
-  if (horas > -HORAS_DE_AVISO) {
+  if (m.etapa === 'assentando') {
     return {
       ...quanto, fase: 'assentando', decorrido: 1,
       curto: 'rodada encerrada',
@@ -110,10 +178,10 @@ function faseDaRodada(inicio, fim, agora = agoraDaPagina()) {
   };
 }
 
-function pintarFase(rodada) {
+function pintarFase() {
   const regua = document.querySelector('#regua');
   const prazo = document.querySelector('#prazo');
-  const info = faseDaRodada(rodada && rodada.inicio, rodada && rodada.fim);
+  const info = faseDaRodada(estado.dados && estado.dados.linha);
 
   if (!info) {
     if (regua) regua.classList.add('escondido');
@@ -161,7 +229,7 @@ function pintarFaseInicio(info) {
   const frases = {
     lista: info.completo,
     aberta: `Rodada aberta: candidaturas até ${dia} às ${hora}, horário de Brasília (faltam ${falta}).`,
-    fim: `Últimas horas: a rodada fecha em ${falta}, dia ${dia} às ${hora} (horário de Brasília).`,
+    fim: `${info.rotulo ? `${info.rotulo}: a` : 'A'} rodada fecha em ${falta}, dia ${dia} às ${hora} (horário de Brasília).`,
     assentando: aindaEmLeilao
       ? `A rodada fechou em ${dia}. Os livres e os que travaram já aparecem abaixo, e ${aindaEmLeilao === 1 ? 'um leilão continua aberto' : `${num(aindaEmLeilao)} leilões continuam abertos`}.`
       : `A rodada fechou em ${dia}. Os livres e os que travaram já aparecem abaixo.`,
@@ -173,13 +241,20 @@ function pintarFaseInicio(info) {
           ? `Entre rodadas: a próxima começa em ${proxima.trim()}, pela regra da segunda quarta-feira.`
           : 'Entre rodadas: a próxima começa na segunda quarta-feira do mês.',
   };
-  el.textContent = frases[info.fase] || el.textContent;
+  const velho = instantaneoDeAntesDoFim(estado.dados.gerado_em,
+    (estado.dados.rodada || {}).fim, agoraMs());
+  el.textContent = velho
+    ? `A rodada fechou em ${dia}, às ${hora}. Abaixo, a última leitura antes do fechamento; `
+      + 'o resultado leva algumas horas para aparecer aqui.'
+    : frases[info.fase] || el.textContent;
   el.dataset.fase = info.fase;
+  if (rodadaFechada()) trocarPassosDepoisDoFechamento();
   // So a primeira frase de "entre" repete as datas da contagem (#relogio):
   // o extra.css esconde a pilula por esta marca. "Ja deve ter saido" e
   // noticia e fica a vista.
   el.toggleAttribute('data-repete-relogio', info.fase === 'entre' && Boolean(abre) && lista > agoraMs());
   pintarBotaoDaRodada(info, abre);
+  pintarAvisos(info, abre, lista);
   // a frase de apresentacao fala da rodada aberta; fechada, fala do que sobrou
   // (a mesma frase sai do build em paginas.subtitulo_da_pagina: mude as duas)
   const subtitulo = document.querySelector('.apresentacao .subtitulo');
@@ -190,6 +265,42 @@ function pintarFaseInicio(info) {
       + 'renovados. Na última rodada foram ', total, '; agora você vê os que ficaram livres para '
       + 'registrar na hora e os que travaram e voltam na próxima.');
   }
+}
+
+/**
+ * Os textos dos avisos por e-mail (a linha da lista): dizem qual e o proximo
+ * e-mail, pela fase. O texto do HTML (build) e o de reserva.
+ */
+function pintarAvisos(info, abre, lista) {
+  const titulo = document.querySelector('#avisos-titulo');
+  if (!titulo) return;
+  const mesDe = (d) => MESES_EXTENSO[Number(d.toLocaleDateString('en-CA', { timeZone: FUSO }).slice(5, 7)) - 1];
+  const agora = agoraMs();
+  // a frase da linha e o botao do campo. A promessa e o que o e-mail traz
+  // (os 10 de QUANTOS, em avisos.py) e as novidades do Liberados (so do
+  // Liberados; o e-mail nao serve a outro projeto); nada de "corra", porque
+  // a ordem dos pedidos dentro da rodada nao conta.
+  // 12/12/2026: na rodada aberta a frase do computador cabe numa linha a
+  // 1280px. A cauda ", por e-mail" orfanava a segunda linha (o campo ao
+  // lado ja e o e-mail), e sem "da rodada" a frase entra inteira. Ingles
+  // e espanhol acompanham o que ainda nao cabia.
+  const abertura = (mes) => [`O aviso da rodada de ${mes} e as novidades do Liberados, por e-mail`, 'Quero o aviso'];
+  let t = null;
+  if (info.fase === 'lista') {
+    t = abertura(info.mes);
+  } else if (info.fase === 'aberta') {
+    t = ['No último dia, os 10 de maior nota ainda sem concorrente à vista e as novidades do Liberados', 'Quero os 10'];
+  } else if (info.fase === 'fim') {
+    t = ['Os 10 de maior nota da próxima rodada e as novidades do Liberados, por e-mail', 'Quero a lista'];
+  } else if (abre && lista && lista > agora) {
+    t = [`Os 10 de maior nota de ${mesDe(abre)} e as novidades do Liberados, por e-mail`, 'Quero a lista'];
+  } else if (abre && abre > agora) {
+    t = abertura(mesDe(abre));
+  }
+  if (!t) return;
+  titulo.textContent = t[0];
+  const rotulo = document.querySelector('#avisos-botao');
+  if (rotulo) rotulo.textContent = t[1];
 }
 
 /*
@@ -219,8 +330,16 @@ function proximaAberturaDoCalendario() {
   return null;
 }
 
+/**
+ * Quando a lista da rodada costuma sair: dois dias antes da abertura, as 10h
+ * (hora medida, calendario.HORA_LISTA). Antes disso o arquivo oficial ainda
+ * e o da rodada anterior, e a pagina nao pode dizer que a lista saiu.
+ */
 function listaDaRodada(abre) {
-  return new Date(abre.getTime() - (lerCalendario().dias_lista_antes || 2) * 86400000);
+  const cal = lerCalendario();
+  const dia = new Date(abre.getTime() - (cal.dias_lista_antes || 2) * 86400000)
+    .toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+  return new Date(`${dia}T${String(cal.hora_lista ?? 10).padStart(2, '0')}:00:00-03:00`);
 }
 
 const MESES_EXTENSO = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
@@ -276,6 +395,16 @@ function eventoDaAbertura(abre) {
   };
 }
 
+// a linha "E-mail" so nas janelas da rodada (agenda.js); a de um nome
+// (eventoDaRodada com dominio, a ficha) fica sem ela
+const AVISOS_DA_RODADA = { origem: 'janela-rodada' };
+
+/** O botao fica com icone e "Lembrete"; o que ele faz vai no nome acessivel. */
+function rotularLembrete(botao, texto) {
+  botao.setAttribute('aria-label', texto);
+  botao.title = texto;
+}
+
 function pintarBotaoDaRodada(info, abre) {
   const botao = document.querySelector('#lembrar-rodada');
   if (!botao) return;
@@ -286,16 +415,19 @@ function pintarBotaoDaRodada(info, abre) {
   if (info.fase === 'lista') {
     const inicio = new Date(rodada.inicio);
     botao.classList.toggle('escondido', !window.Agenda || !(inicio > agoraDaPagina()));
-    botao.textContent = 'Lembrar da abertura da rodada';
-    botao.onclick = () => { if (window.Agenda) window.Agenda.abrir(eventoDaAbertura(inicio)); };
+    rotularLembrete(botao, 'Lembrar da abertura da rodada');
+    botao.onclick = () => {
+      if (window.Agenda) window.Agenda.abrir({ ...eventoDaAbertura(inicio), avisos: AVISOS_DA_RODADA });
+    };
     return;
   }
   botao.classList.toggle('escondido', !window.Agenda || (aberta ? !(fim > agoraDaPagina()) : !abre));
-  botao.textContent = aberta ? 'Lembrar do fim da rodada' : 'Me avise da próxima rodada';
+  // o botao mora na contagem, junto das datas: icone e "Lembrete" na tela
+  rotularLembrete(botao, aberta ? 'Lembrar do fim da rodada' : 'Lembrete na agenda');
   botao.onclick = () => {
     if (!window.Agenda) return;
     if (!aberta) {
-      window.Agenda.abrir(eventoDaRodada(abre));
+      window.Agenda.abrir({ ...eventoDaRodada(abre), avisos: AVISOS_DA_RODADA });
       return;
     }
     window.Agenda.abrir({
@@ -303,21 +435,28 @@ function pintarBotaoDaRodada(info, abre) {
       texto: `A rodada fecha em ${horaDeBrasilia(fim)}, horário de Brasília. `
            + 'O evento ocupa a última meia hora.',
       nota: 'Candidatura não tem botão de cancelar: escolha antes.',
-      titulo: 'Rodada de liberação fecha hoje às 15h',
+      titulo: `Rodada de liberação fecha hoje às ${horaCurta(fim)}`,
       detalhes: 'Último dia para se candidatar aos domínios .br da rodada. '
               + 'Se só você pedir um nome, ele é seu pela anuidade.',
       inicio: new Date(fim.getTime() - 30 * 60000),
       fim,
       url: `${location.origin}/`,
       uid: `fim-rodada-${fim.toISOString().slice(0, 10)}`,
+      // o .ics servido (lembretes.escrever_fechamento): no iPhone o Safari o
+      // abre direto na agenda; o montado aqui so baixa
+      servido: `/lembretes/fechamento/${fim.toLocaleDateString('en-CA', { timeZone: FUSO })}.ics`,
       arquivo: 'fim-da-rodada.ics',
+      avisos: AVISOS_DA_RODADA,
     });
   };
 }
 
 export {
   rodadaFechada,
+  instantaneoDeAntesDoFim,
+  trocarPassosDepoisDoFechamento,
   antesDaAbertura,
+  faseDoDesfecho,
   aConferir,
   HORAS_DE_AVISO,
   DIA,
@@ -325,6 +464,7 @@ export {
   pintarFase,
   proximaRodada,
   pintarFaseInicio,
+  pintarAvisos,
   calendario,
   lerCalendario,
   proximaAberturaDoCalendario,

@@ -1,8 +1,9 @@
 <!--
 titulo: Domínios .br que voltaram ao mercado
-descricao: Veja os domínios .br que o Registro.br devolve ao mercado todo mês: livres para registrar, sem concorrente na rodada ou quando um nome com dono pode voltar.
+titulo_busca: Domínios liberados e expirados .br: a lista do mês
+descricao: Lista dos domínios .br liberados e expirados que o Registro.br devolve todo mês: livres para registrar, sem concorrente na rodada ou quando um nome volta.
 tipo: ferramenta
-scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
+scripts: rdap.js, disputa.js, desfecho.js, linha-do-tempo.js, pontocom.js, avisos.js, agenda.js, ficha.js, lista/app.js
 -->
 
   <!-- A contagem regressiva e a primeira linha da folha, acima do titulo:
@@ -23,7 +24,7 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
     <p class="subtitulo" id="p-subtitulo">Todo mês o Registro.br devolve ao mercado os domínios
       que não foram renovados, e qualquer pessoa pode se candidatar de graça.
       Nesta rodada são <strong id="p-total-rodada">cerca de 120 mil</strong>; aqui
-      você vê quais nomes bons ainda estão sem concorrente à vista.</p>
+      você vê quais dos melhores domínios ainda estão sem concorrente à vista.</p>
     <!-- A busca no topo: depois dos cartoes, no celular, ela ficaria duas
          telas abaixo. Com 3 letras ou mais ela olha a rodada
          inteira (todos.json, baixado no primeiro foco) e o resumo diz em que
@@ -63,6 +64,17 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
       <div id="resumo-busca" class="resumo-busca escondido"></div>
       <p class="sr-apenas" id="resumo-busca-status" role="status"></p>
     </div>
+    <!-- Os textos dos avisos por e-mail, que seguem a fase da rodada
+         (lista/fase.js). Nao aparecem sozinhos: avisos.js os poe na linha
+         que entra na lista depois do 5o nome. -->
+    <div id="avisos-textos" hidden>
+      <span id="avisos-titulo">Os 10 de maior nota de cada rodada e as novidades do Liberados, por e-mail</span>
+      <span id="avisos-botao">Quero a lista</span>
+      <!-- No celular (ate 40rem): a frase curta e o botao "Quero" (avisos.js). -->
+      <span id="avisos-titulo-celular">Receba os melhores nomes antes da rodada fechar.</span>
+      <span id="avisos-botao-celular">Quero</span>
+      <span id="avisos-botao-celular-extra">receber por e-mail</span>
+    </div>
     <script type="application/json" id="p-calendario">{}</script>
     <!-- No celular os passos ficam atras deste botao (lista/dobras.js e
          extra.css, "dobras do celular"); no computador ele nao aparece. Nasce
@@ -73,10 +85,15 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
       <li><strong>Escolha um nome</strong> na lista abaixo, busque o seu ou veja
         <a href="/dominios/">por ramo</a>.</li>
       <li><strong>Candidate-se no Registro.br</strong> até o fim da rodada, sem custo.</li>
-      <li><strong>Se só você pedir, é seu</strong> pela anuidade de R$&nbsp;40. Se mais
-        gente pedir, ninguém leva e o nome volta no mês seguinte, ou vai a
-        leilão se já travou em rodadas anteriores.</li>
+      <li><strong>Se só você pedir, é seu</strong> pela anuidade de R$&nbsp;40. Dois
+        candidatos ou mais: se o nome for comum, trava e volta numa rodada
+        seguinte; se for elegível, vai a leilão.</li>
     </ol>
+    <!-- Com a rodada aberta no build, os passos da rodada fechada ficam
+         prontos aqui (paginas.passos_depois_do_fechamento): se o relogio
+         passar do fechamento antes do build seguinte, o lista/fase.js os
+         poe no lugar dos de cima. -->
+    <template id="p-passos-fechada"></template>
     <!-- A ressalva das datas fica junto dos passos, que tambem as citam; o
          build so a escreve quando ha contagem (paginas.preencher_numeros). -->
     <p class="relogio-nota" id="p-relogio-nota"></p>
@@ -90,83 +107,86 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
       <p class="fase-inicio" id="fase-inicio">Rodada atual: de
         <span id="p-rodada-inicio">-</span> a <span id="p-rodada-fim">-</span>.
         Próxima: <span id="p-proxima-rodada">segunda quarta-feira do mês seguinte</span>.</p>
-      <button type="button" id="lembrar-rodada" class="lembrar-rodada escondido">Me avise da próxima rodada</button>
     </div>
     <!-- Os numeros moram na folha, sobre um fio, logo abaixo da busca.
          Nenhum cartao nasce marcado: o app escolhe o primeiro que tem o que
          mostrar. Marcar Joias no HTML faria a pagina abrir numa lista vazia na
          maior parte da rodada, quando todo elegivel ja esta em leilao. -->
-    <div class="cartoes">
+    <div class="cartoes" role="group" aria-label="Situação">
       <!-- Nasce escondido e so aparece quando ha joia: passado o primeiro dia
            da rodada fica em zero, e "0 Joias" como primeira coisa da pagina
            parece site quebrado para quem chega de um link. -->
-      <button class="cartao destaque escondido" type="button" data-filtro="joias" aria-pressed="false">
+      <button class="cartao destaque escondido" type="button" data-filtro="joias" aria-pressed="false" aria-describedby="ajuda-joias">
         <span class="numero" id="n-joias">-</span>
         <span class="titulo">Joias</span>
-        <span class="ajuda">Nomes que já foram muito disputados e agora estão sem candidato à vista</span>
+        <span class="ajuda" id="ajuda-joias" aria-hidden="true">Nomes que já foram muito disputados e agora estão sem candidato à vista</span>
       </button>
-      <button class="cartao bom" type="button" data-filtro="sem_competicao" aria-pressed="false">
+      <button class="cartao bom" type="button" data-filtro="sem_competicao" aria-pressed="false" aria-describedby="ajuda-sem_competicao">
         <span class="numero" id="n-sem_competicao">-</span>
         <span class="titulo">Sem competição</span>
-        <span class="ajuda">Nenhum candidato aparece na consulta pública</span>
+        <span class="ajuda" id="ajuda-sem_competicao" aria-hidden="true">Nenhum candidato aparece na consulta pública</span>
       </button>
-      <button class="cartao alerta" type="button" data-filtro="disputados" aria-pressed="false">
+      <button class="cartao alerta" type="button" data-filtro="disputados" aria-pressed="false" aria-describedby="ajuda-disputados">
         <span class="numero" id="n-disputados">-</span>
         <span class="titulo">Disputados</span>
-        <span class="ajuda">Já tem candidato; com dois ou mais, ninguém leva</span>
+        <span class="ajuda" id="ajuda-disputados" aria-hidden="true">Já tem candidato; com dois ou mais, ninguém leva (no elegível, o segundo abre leilão)</span>
       </button>
       <!-- Rodada fechada: os que travaram voltam na proxima. Nasce escondido e
            so aparece com o que mostrar; durante a rodada fica em zero. -->
-      <button class="cartao alerta escondido" type="button" data-filtro="aguardando" aria-pressed="false">
+      <button class="cartao alerta escondido" type="button" data-filtro="aguardando" aria-pressed="false" aria-describedby="ajuda-aguardando">
         <span class="numero" id="n-aguardando">-</span>
         <span class="titulo">Voltam na próxima rodada</span>
-        <span class="ajuda">Dois ou mais pediram e ninguém levou: voltam na próxima rodada</span>
+        <span class="ajuda" id="ajuda-aguardando" aria-hidden="true">Dois ou mais pediram e ninguém levou: voltam na próxima rodada</span>
       </button>
-      <button class="cartao leilao" type="button" data-filtro="leilao" aria-pressed="false">
+      <button class="cartao leilao" type="button" data-filtro="leilao" aria-pressed="false" aria-describedby="ajuda-leilao">
         <span class="numero" id="n-leilao">-</span>
         <span class="titulo">Em leilão</span>
-        <span class="ajuda">Nomes muito disputados: leva quem der o maior lance</span>
+        <span class="ajuda" id="ajuda-leilao" aria-hidden="true">Nomes muito disputados: leva quem der o maior lance</span>
       </button>
       <!-- Nasce escondido, como "Livre agora": na maior parte da rodada todo
            elegivel ja esta em leilao e o cartao seria copia de "Em leilao".
            Esconder depois da carga move os cartoes vizinhos (CLS 0,17). -->
-      <button class="cartao escondido" type="button" data-filtro="elegiveis" aria-pressed="false">
+      <button class="cartao escondido" type="button" data-filtro="elegiveis" aria-pressed="false" aria-describedby="ajuda-elegiveis">
         <span class="numero" id="n-elegiveis">-</span>
         <span class="titulo">Elegíveis ao leilão</span>
-        <span class="ajuda">Já acumularam rodadas travadas; some quando todos já estão em leilão</span>
+        <span class="ajuda" id="ajuda-elegiveis" aria-hidden="true">Já travaram rodadas seguidas: com dois candidatos, vão a leilão em vez de travar</span>
+      </button>
+      <!-- A previa do leilao (/previa-do-leilao/): nasce escondido e so
+           aparece quando o dados.json traz o campo `previa`. O mes do
+           titulo vem do `alvo` dela (lista/painel.js). -->
+      <button class="cartao leilao escondido" type="button" data-filtro="previa" aria-pressed="false" aria-describedby="ajuda-previa">
+        <span class="numero" id="n-previa">-</span>
+        <span class="titulo">Vão a leilão na próxima rodada</span>
+        <span class="ajuda" id="ajuda-previa" aria-hidden="true">Travaram nas três últimas rodadas: entram na lista de leilão da próxima</span>
       </button>
       <button class="cartao livre escondido" type="button" data-filtro="livres"
-              aria-pressed="false">
+              aria-pressed="false" aria-describedby="ajuda-livres">
         <span class="numero" id="n-livres">-</span>
         <span class="titulo">Livre agora</span>
-        <span class="ajuda">Ficou livre: quem registrar primeiro leva, sem esperar rodada</span>
+        <span class="ajuda" id="ajuda-livres" aria-hidden="true">Ficou livre: quem registrar primeiro leva, sem esperar rodada</span>
       </button>
-      <button class="cartao neutro" type="button" data-filtro="todos" aria-pressed="false">
+      <button class="cartao neutro" type="button" data-filtro="todos" aria-pressed="false" aria-describedby="ajuda-todos">
         <span class="numero" id="n-todos">-</span>
         <span class="titulo">Todos consultados</span>
-        <span class="ajuda">Os nomes com boa nota que já consultamos no Registro.br</span>
+        <span class="ajuda" id="ajuda-todos" aria-hidden="true">Os nomes com boa nota que já consultamos no Registro.br</span>
       </button>
       <!-- A rodada inteira so carrega quando pedida: sao ~0,8 MB comprimidos,
            e quem so quer as joias nao precisa pagar por isso. -->
-      <button class="cartao neutro" type="button" data-filtro="rodada" aria-pressed="false">
+      <button class="cartao neutro" type="button" data-filtro="rodada" aria-pressed="false" aria-describedby="ajuda-rodada">
         <span class="numero" id="n-rodada">-</span>
         <span class="titulo">Toda a rodada</span>
-        <span class="ajuda">Todos os nomes da lista oficial; a situação de cada um você confere na hora</span>
+        <span class="ajuda" id="ajuda-rodada" aria-hidden="true">Todos os nomes da lista oficial; a situação de cada um você confere na hora</span>
       </button>
       <button class="cartao acompanhando escondido" type="button" data-filtro="acompanhados"
-              aria-pressed="false">
+              aria-pressed="false" aria-describedby="ajuda-acompanhados">
         <span class="numero" id="n-acompanhados">-</span>
         <span class="titulo">Acompanhando</span>
-        <span class="ajuda">Os que você marcou com a estrela, neste aparelho</span>
+        <span class="ajuda" id="ajuda-acompanhados" aria-hidden="true">Os que você marcou com a estrela, neste aparelho</span>
       </button>
     </div>
     <!-- No celular a explicacao sai de dentro dos cartoes (ocuparia metade da
          tela) e aparece uma vez so, a do cartao escolhido. -->
     <p class="explica-filtro" id="explica-filtro"></p>
-    <p class="confianca">Gratuito e independente, sem vínculo com o Registro.br.
-      Nada é vendido aqui.
-      <a href="/regras-do-br/">Entenda as regras</a> ·
-      <a href="/sobre/">Sobre o Liberados</a></p>
   </div>
 
 
@@ -201,11 +221,33 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
       <select id="categoria">
         <option value="">Ramo: todos</option>
       </select>
-      <label class="sr-apenas" for="marca">Filtrar por risco de marca</label>
-      <select id="marca">
-        <option value="">Marca: todas</option>
-        <option value="sem">Sem risco de marca</option>
-        <option value="so">Só possível marca</option>
+      <!-- O .com do mesmo nome, em duas caixas (04/10/2026; antes uma so com
+           dois grupos, confusa): a primeira confere no navegador de quem olha
+           (web/pontocom.js) e liga a conferencia sozinha; a segunda e o mapa
+           de links do CommonCrawl (garimpo/dominio/pontocom.py), escondida
+           quando o dados.json nao traz grafo_com. Fora do mapa e "sem rastro",
+           nunca "livre". So a segunda vai para o endereco: o link abriria com
+           a conferencia desligada e a lista vazia. -->
+      <label class="sr-apenas" for="com-agora">Conferir o .com do mesmo nome</label>
+      <select id="com-agora">
+        <option value="">.com: não conferir</option>
+        <option value="conferir">.com: conferir agora</option>
+        <option value="disponivel">.com: livre, caindo ou à venda</option>
+        <option value="livre">.com: livre agora</option>
+        <option value="caindo">.com: caindo agora</option>
+        <option value="a_venda">.com: parece à venda</option>
+        <option value="com_dono">.com: tem dono</option>
+      </select>
+      <label class="sr-apenas" for="com">O .com do mesmo nome na web (links que recebe)</label>
+      <select id="com">
+        <option value="">.com na web: todos</option>
+        <option value="cem">.com na web: top 100</option>
+        <option value="mil">.com na web: top 1 mil</option>
+        <option value="dez_mil">.com na web: top 10 mil</option>
+        <option value="cem_mil">.com na web: top 100 mil</option>
+        <option value="citado">.com na web: top 1 milhão</option>
+        <option value="no_grafo">.com na web: aparece</option>
+        <option value="fora">.com na web: sem rastro</option>
       </select>
       <!-- So nas listas que misturam situacoes (acompanhando, todos, rodada,
            elegiveis, lista compartilhada): nos outros cartoes a situacao ja
@@ -217,6 +259,7 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
         <option value="disputado">Disputados</option>
         <option value="leilao">Em leilão</option>
         <option value="livre">Livres agora</option>
+        <option value="pendente">Pedido pendente</option>
         <option value="aguardando">Voltam na próxima rodada</option>
         <option value="registrado">Registrados</option>
         <option value="nao_verificado">Não verificados</option>
@@ -228,33 +271,32 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
          (extra.css, "barra de acoes"). -->
     <div class="linha secundaria">
       <span id="titulo-lista" class="titulo-lista"></span>
-      <!-- As acoes andam juntas: sem o grupo, a ultima caia sozinha na linha
-           de baixo quando o titulo crescia. No celular o grupo some
-           (display: contents) e cada acao entra na grade de duas colunas. -->
-      <div class="acoes-lista" id="acoes-lista">
-      <!-- O .com do mesmo nome (web/pontocom.js): ligado, confere
-           no navegador o .com de cada nome da pagina e abre a ficha de cada um. -->
-      <button type="button" class="acao alternador-com" data-pontocom-alternar aria-pressed="false"
-              title="Confere, no seu navegador, se o mesmo nome em .com tem dono">Mostrar o .com</button>
-      <label class="sr-apenas" for="por-pagina">Nomes por página</label>
-      <select id="por-pagina">
-        <option value="25">25 por página</option>
-        <option value="50">50 por página</option>
-        <option value="100" selected>100 por página</option>
-        <option value="250">250 por página</option>
-        <option value="500">500 por página</option>
-      </select>
-      <button id="btn-lista-acompanhar" class="acao escondido" type="button">Acompanhar todos</button>
-      <button id="btn-csv" class="acao" type="button"
-              aria-label="Baixar CSV da lista que está na tela"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/></svg><span>Baixar CSV</span></button>
-      <!-- O endereco da pagina sempre reflete o cartao e os filtros; o botao
-           compartilha esse endereco (e, em Acompanhando, a lista de nomes). -->
-      <button id="btn-compartilhar" class="acao" type="button"
+      <!-- Compartilhar fica no titulo da lista, discreto e a vista no
+           celular tambem (fora da dobra dos filtros): no fim da pagina,
+           ninguem o achava (04/10/2026). O aviso de "link copiado" fica ao
+           lado. Acompanhar todos so existe numa lista compartilhada. Nomes
+           por pagina e CSV moram no fim da lista (#fim-lista). -->
+      <button id="btn-compartilhar" class="compartilhar-lista" type="button"
               aria-label="Compartilhar esta lista com os filtros"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg><span>Compartilhar</span></button>
-      </div>
       <span id="lista-aviso" class="link-copiado aviso-da-lista" role="status"></span>
+      <div class="acoes-lista" id="acoes-lista">
+      <button id="btn-lista-acompanhar" class="acao escondido" type="button">Acompanhar todos</button>
+      </div>
     </div>
-    <p class="pontocom-status" data-pontocom-status role="status"></p>
+    <!-- O progresso do .com ("3 de 56") muda a cada nome: fica so na tela,
+         fora de regiao viva. O leitor de tela ouve o inicio e o fim, pela
+         regiao escondida ao lado (web/pontocom.js). -->
+    <!-- O que o filtro .com escolhido quer dizer, numa frase (lista/tabela.js,
+         pintarExplicaCom): "muito citado" e "sem rastro" nao se explicam
+         sozinhos. Vazio sem filtro .com. -->
+    <div class="explica-com" id="explica-com" hidden></div>
+    <p class="pontocom-status" data-pontocom-status></p>
+    <button type="button" class="conferir pontocom-mais" data-pontocom-mais hidden>conferir mais</button>
+    <p class="sr-apenas" data-pontocom-anuncio role="status" aria-atomic="true"></p>
+    <!-- O titulo da lista e refeito a cada tecla e a cada conferencia ao
+         vivo: fora de regiao viva. Quem escolhe um cartao ou troca de
+         pagina ouve a frase dele por aqui (lista/tabela.js, anunciarLista). -->
+    <p class="sr-apenas" id="lista-status" role="status" aria-atomic="true"></p>
   </div>
 
   <!-- O nome de cada linha leva direto ao Registro.br, numa aba nova; o
@@ -263,7 +305,7 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
        alguem copia o nome. -->
   <span id="nota-nome-registro" hidden>abre no Registro.br, em nova aba</span>
   <div class="rolagem">
-    <table id="tabela" role="table">
+    <table id="tabela" role="table" aria-labelledby="titulo-lista">
       <thead>
         <tr role="row">
           <th class="col-marca" scope="col"><span class="sr-apenas">Acompanhar</span></th>
@@ -277,11 +319,33 @@ scripts: disputa.js, pontocom.js, agenda.js, ficha.js, lista/app.js
     </table>
   </div>
   <div id="vazio" class="vazio escondido"></div>
-  <!-- nasce escondida: visivel antes da tabela, seria empurrada pelas linhas
-       quando o JSON chega (deslocamento de layout medido no Lighthouse) -->
-  <nav class="paginacao escondido" id="paginacao" aria-label="Paginação">
-    <button id="btn-anterior" type="button">Anterior</button>
-    <span id="info-pagina" aria-live="polite"></span>
-    <button id="btn-proxima" type="button">Próxima</button>
-  </nav>
+  <!-- O fim da lista numa linha so (04/10/2026; antes duas caixas empilhadas
+       no centro): quantos por pagina a esquerda, a paginacao no meio, baixar
+       a direita. Tudo em texto quieto, sem caixa: e ferramenta de rodape e nao
+       disputa com os nomes. No celular a paginacao ocupa a linha inteira e os
+       outros dois descem lado a lado. A paginacao nasce escondida: visivel
+       antes da tabela, seria empurrada pelas linhas quando o JSON chega
+       (deslocamento de layout medido no Lighthouse). O fim da lista inteiro
+       nasce escondido pelo mesmo motivo (19/10/2026, link com ?busca=: CLS
+       de 0,28 no celular); o pintarTabela o mostra com a lista. -->
+  <div class="fim-lista escondido" id="fim-lista">
+    <div class="fim-por-pagina">
+      <label class="sr-apenas" for="por-pagina">Nomes por página</label>
+      <select id="por-pagina">
+        <option value="25">25 por página</option>
+        <option value="50" selected>50 por página</option>
+        <option value="100">100 por página</option>
+        <option value="250">250 por página</option>
+        <option value="500">500 por página</option>
+      </select>
+    </div>
+    <nav class="paginacao escondido" id="paginacao" aria-label="Paginação">
+      <button id="btn-anterior" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg><span>Anterior</span></button>
+      <span id="info-pagina"></span>
+      <button id="btn-proxima" type="button"><span>Próxima</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg></button>
+    </nav>
+    <button id="btn-csv" class="acao-fim" type="button"
+            aria-label="Baixar CSV da lista que está na tela"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/></svg><span><span class="so-largo">Baixar </span>CSV</span></button>
+  </div>
+  </div>
 

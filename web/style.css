@@ -637,16 +637,25 @@ button.pilula-links {
   line-height: 1.3;
   cursor: pointer;
 }
-button.pilula-links:hover { border-color: var(--azul); color: var(--azul); }
+@media (hover: hover) {
+  button.pilula-links:hover { border-color: var(--azul); color: var(--azul); }
+}
 button.pilula-links:focus-visible { outline: 2px solid var(--azul); outline-offset: 2px; }
 
 /* O dialogo de quem aponta (lista/links.js). Tres faixas: cabecalho, lista
    e acoes. So a do meio rola, entao "Fechar" e a ficha ficam a vista com
    milhares de nomes, e nao ha rolagem dentro de rolagem. display: flex so
    com [open]: sem o atributo, o navegador esconde o dialogo por display. */
+/* O topo e fixo, como o da ficha (extra.css, .dialogo-ficha): o de um
+   dialogo cheio (44rem) centrado. Quando a lista demora e ele abre com
+   "Carregando", so o rodape desce; centrado, ele pulava de baixo e pequeno
+   para o topo da tela (medido no celular emulado em 04/10/2026). */
 .dialogo.dialogo-links {
+  --links-topo: max(1rem, calc(50dvh - 22rem));
   width: min(40rem, calc(100vw - 2rem));
-  max-height: min(44rem, calc(100dvh - 2rem));
+  margin-top: var(--links-topo);
+  margin-bottom: auto;
+  max-height: min(44rem, calc(100dvh - var(--links-topo) - 1rem));
 }
 .dialogo-links[open] { display: flex; flex-direction: column; }
 .dialogo-disputa.dialogo-links .dialogo-corpo {
@@ -750,6 +759,17 @@ button.pilula-links:focus-visible { outline: 2px solid var(--azul); outline-offs
   vertical-align: middle;
   white-space: nowrap;
 }
+/* e botao (abre a ficha, que explica a regra no toque): como o button.pilula-links */
+button.pilula-elegivel {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;              /* 24px: o alvo minimo do WCAG 2.2 AA */
+  line-height: 1.3;
+  border: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+button.pilula-elegivel:focus-visible { outline: 2px solid var(--azul); outline-offset: 2px; }
 .aviso-marca { color: var(--vermelho); font-size: var(--letra-apoio); }
 
 /* O .com do mesmo nome (pontocom.js). A pilula existe em toda linha, mas so
@@ -777,7 +797,9 @@ button.pontocom {
   color: var(--suave);
   background: transparent;
 }
-button.pontocom:hover { border-color: var(--suave); }
+@media (hover: hover) {
+  button.pontocom:hover { border-color: var(--suave); }
+}
 /* "tem dono" era so texto, sem borda: parecia rotulo, nao algo que abre. O
    contorno fino e o mesmo das outras pilulas neutras. */
 button.pontocom-com_dono { border-color: var(--borda); }
@@ -797,7 +819,9 @@ button.pontocom::after, button.pilula-links::after {
   transform: rotate(-45deg);
   opacity: 0.55;
 }
-button.pontocom:hover::after, button.pilula-links:hover::after { opacity: 0.9; }
+@media (hover: hover) {
+  button.pontocom:hover::after, button.pilula-links:hover::after { opacity: 0.9; }
+}
 button.pontocom:focus-visible { outline: 2px solid var(--azul); outline-offset: 2px; }
 .pontocom-espera { color: var(--suave); font-style: italic; }
 /* com o seletor de button: sem ele, o transparente de button.pontocom ganhava
@@ -835,6 +859,19 @@ button.alternador-com[aria-pressed="true"]::before {
 /* sempre no fluxo, mesmo vazia: regiao role=status que nasce de display:none
    junto com o texto costuma nao ser anunciada */
 .pontocom-status { font-size: var(--letra-apoio); color: var(--suave); margin: 0.25rem 0 0; min-height: 1.2em; }
+/* o que o filtro .com escolhido quer dizer (lista/tabela.js, pintarExplicaCom) */
+.explica-com { font-size: var(--letra-apoio); color: var(--suave); margin: 0.25rem 0 0; }
+.explica-com p { margin: 0 0 0.25rem; }
+.explica-com strong { color: var(--texto); font-weight: 600; }
+.explica-com[hidden] { display: none; }
+/* "ver a ficha de fulano.com", na ficha do dominio (site_modelo/ficha.js):
+   um link em forma de botao, como os outros links de texto da ficha */
+.ficha-com-botao {
+  background: none; border: 0; padding: 0; min-height: var(--toque);
+  font: inherit; font-size: var(--letra-apoio); color: var(--texto);
+  text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer;
+}
+.ficha-com-botao:focus-visible { outline: 2px solid var(--azul); outline-offset: 2px; }
 
 /* A ficha do .com: tres faixas, como o dialogo de quem aponta. Largo o
    bastante para "oculto por um servico de privacidade" caber numa linha;
@@ -891,11 +928,16 @@ button.alternador-com[aria-pressed="true"]::before {
   padding: 0.375rem 0;
 }
 .pontocom-link:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+/* o .com livre: "Registrar em" e os registradores, numa linha que quebra */
+.pontocom-registrar { flex: 1 1 100%; align-items: baseline; gap: 0.25rem 1rem; }
+.pontocom-registrar-rotulo { font-size: var(--letra-apoio); color: var(--suave); }
 @media (max-width: 30rem) {
   /* no celular os dois links e o Fechar nao cabem numa linha: duas linhas de
      proposito, os links repartindo a primeira e o Fechar inteiro embaixo,
      em vez de um Fechar solto a esquerda */
   .pontocom-links { flex: 1 1 100%; justify-content: space-between; }
+  .pontocom-registrar { justify-content: flex-start; }
+  .pontocom-registrar-rotulo { flex: 1 1 100%; }
   .dialogo-disputa .pontocom-acoes .discreto { flex: 1 1 100%; }
   .pontocom-ficha { grid-template-columns: 1fr; }
   .pontocom-ficha dt { padding: 0.5rem 0 0; border-bottom: 0; }
@@ -1044,6 +1086,8 @@ button.alternador-com[aria-pressed="true"]::before {
 /* .conferir (extra.css) poe display: inline-block, que vence o [hidden] do
    navegador: sem isto o "carregar mais 0" apareceria */
 .dialogo-disputa [hidden] { display: none; }
+/* o mesmo para o "conferir mais" do filtro ".com agora" (pontocom.js) */
+.pontocom-mais[hidden] { display: none; }
 
 /* A contagem clicavel: a mesma pilula de .competindo (cor, borda, largura
    minima), com um icone de pessoas que diz "toque para ver". Desfaz o que

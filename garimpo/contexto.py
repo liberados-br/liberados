@@ -51,7 +51,8 @@ class Contexto:
         historico = os.path.join(self.raiz, "docs", "historico")
         return dicionarios.Repositorio(self.trabalho, links=os.path.join(historico, "links"),
                                        trafego=os.path.join(historico, "trafego"),
-                                       categorias=os.path.join(historico, "categorias"))
+                                       categorias=os.path.join(historico, "categorias"),
+                                       pontocom=os.path.join(historico, "pontocom.txt"))
 
     @property
     def cliente(self):

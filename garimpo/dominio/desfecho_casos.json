@@ -1,0 +1,207 @@
+{
+  "livre fora da rodada se registra direto": {
+    "fatos": {"situacao": "LIVRE", "fase": "fechada"},
+    "chave": "livre", "acao": "registrar", "se_mais_um": null, "anunciado": false,
+    "por": "Res. CGI.br 2017/031, art. 10, V a: sem candidato, volta a ser totalmente disponível"
+  },
+  "sem leitura com a lista publicada e agendado": {
+    "fatos": {"situacao": null, "fase": "lista", "elegivel": false},
+    "chave": "agendado", "acao": "aguardar_abertura", "se_mais_um": "travou", "anunciado": false,
+    "por": "processo-de-liberacao.md, Calendário: a lista sai 2 dias antes e ninguém pede antes da abertura; S12: dois ou mais travam"
+  },
+  "comum sem candidato visivel com a rodada aberta": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "candidatos": 0, "fase": "aberta", "elegivel": false},
+    "chave": "aberto", "acao": "candidatar", "se_mais_um": "travou", "anunciado": false,
+    "por": "processo-de-liberacao.md, Os três finais possíveis: um candidato leva pela anuidade"
+  },
+  "comum com dois visiveis e a rodada aberta ja travou": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 2, "fase": "aberta", "elegivel": false},
+    "chave": "travou", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "S3: candidatura não se cancela, então dois tickets visíveis já decidem a trava"
+  },
+  "comum com dois visiveis e a rodada fechada travou": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 7, "fase": "fechada", "elegivel": false},
+    "chave": "travou", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "S12: nome travado cancela todos os tickets e volta numa rodada seguinte"
+  },
+  "elegivel com dois visiveis e a rodada aberta vai a leilao": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 2, "fase": "aberta", "elegivel": true},
+    "chave": "leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "processo-competitivo.md, Como funciona: começa com dois tickets"
+  },
+  "elegivel com dois visiveis e a rodada fechada vai a leilao, nao trava": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 2, "fase": "fechada", "elegivel": true},
+    "chave": "leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "erro de 14/10/2026: elegível disputado com a rodada fechada saía \"travou\" na lista"
+  },
+  "dois visiveis sem saber se e elegivel nao afirma trava nem leilao": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 3, "fase": "aberta"},
+    "chave": "trava_ou_leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "elegível desconhecido falha fechado: nem trava nem leilão previsto"
+  },
+  "dois visiveis sem saber se e elegivel com a rodada fechada": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 2, "fase": "fechada", "elegivel": null},
+    "chave": "trava_ou_leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "elegível desconhecido falha fechado: nem trava nem leilão previsto"
+  },
+  "em liberacao com dois visiveis conta pelos candidatos": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "candidatos": 2, "fase": "aberta", "elegivel": false},
+    "chave": "travou", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "candidato visível: dois tickets visíveis são dois candidatos, seja qual for o rótulo"
+  },
+  "disputado por definicao tem dois visiveis mesmo sem a contagem": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 0, "fase": "fechada", "elegivel": false},
+    "chave": "travou", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "A8: status 7, em liberação com tickets; A2: os tickets só aparecem com mais de um candidato"
+  },
+  "leitura de rodada na fase da lista vale como rodada aberta": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "fase": "lista", "elegivel": true},
+    "chave": "aberto", "acao": "candidatar", "se_mais_um": "leilao", "anunciado": false,
+    "por": "a leitura manda sobre o relógio: o Registro.br já diz que a rodada corre"
+  },
+  "disputado lido na fase da lista vale como rodada aberta": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 2, "fase": "lista", "elegivel": false},
+    "chave": "travou", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "a leitura manda sobre o relógio: o Registro.br já diz que a rodada corre"
+  },
+  "um visivel lido como disputado trava": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 1, "fase": "aberta", "elegivel": false},
+    "chave": "travou", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "A2/R2: o ticket só aparece com dois candidatos ou mais, então um visível já são dois; Rdap.ler lê assim (nunca visto)"
+  },
+  "um visivel com a rodada aberta ainda e aberto": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "candidatos": 1, "fase": "aberta", "elegivel": false},
+    "chave": "aberto", "acao": "candidatar", "se_mais_um": "travou", "anunciado": false,
+    "por": "A2: com um candidato só, o Registro.br não mostra ticket; um visível não basta para travar"
+  },
+  "candidatos sem contagem valem zero": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "candidatos": null, "fase": "aberta"},
+    "chave": "aberto", "acao": "candidatar", "se_mais_um": "trava_ou_leilao", "anunciado": false,
+    "por": "zero visível pode ser um: falta de contagem não é disputa"
+  },
+  "elegivel sem candidato visivel: o segundo pedido abre leilao": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "candidatos": 0, "fase": "aberta", "elegivel": true},
+    "chave": "aberto", "acao": "candidatar", "se_mais_um": "leilao", "anunciado": false,
+    "por": "erro de 14/10/2026: avisos.py sem_concorrente com elegível"
+  },
+  "sem leitura na lista, elegivel": {
+    "fatos": {"situacao": null, "fase": "lista", "elegivel": true},
+    "chave": "agendado", "acao": "aguardar_abertura", "se_mais_um": "leilao", "anunciado": false,
+    "por": "processo-competitivo.md: elegível com dois candidatos vai a leilão"
+  },
+  "sem leitura na lista sem saber se e elegivel": {
+    "fatos": {"fase": "lista"},
+    "chave": "agendado", "acao": "aguardar_abertura", "se_mais_um": "trava_ou_leilao", "anunciado": false,
+    "por": "elegível desconhecido falha fechado"
+  },
+  "na lista oficial de leiloes sem candidato visivel": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "candidatos": 0, "fase": "aberta", "elegivel": true, "em_leilao": true},
+    "chave": "leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": true,
+    "por": "L5: a lista oficial de leilões manda sobre a leitura, e leilão não acaba junto com a rodada"
+  },
+  "na lista oficial de leiloes vale mais que a coluna de elegivel": {
+    "fatos": {"situacao": "LIBERACAO_DISPUTADA", "candidatos": 2, "fase": "fechada", "elegivel": false, "em_leilao": true},
+    "chave": "leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": true,
+    "por": "L5: a lista oficial de leilões manda sobre a leitura, e leilão não acaba junto com a rodada (situacao.com_leilao_anunciado)"
+  },
+  "leitura de leilao com a rodada fechada segue em leilao": {
+    "fatos": {"situacao": "COMPETITIVO", "candidatos": 2, "fase": "fechada", "elegivel": true},
+    "chave": "leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": true,
+    "por": "L5: fim de leilão não é público; nenhum leilão acaba pelo relógio"
+  },
+  "leitura de leilao na fase da lista": {
+    "fatos": {"situacao": "COMPETITIVO", "fase": "lista"},
+    "chave": "leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": true,
+    "por": "L5: leilão de rodada anterior segue aberto por meses"
+  },
+  "registrado na lista de leiloes segue registrado": {
+    "fatos": {"situacao": "REGISTRADO", "fase": "fechada", "elegivel": true, "em_leilao": true},
+    "chave": "registrado", "acao": "nenhuma", "se_mais_um": null, "anunciado": false,
+    "por": "R12: acabado o leilão, o RDAP mostra quem levou; a lista só promove nome em liberação"
+  },
+  "sem leitura e na lista de leiloes esta em leilao": {
+    "fatos": {"situacao": null, "fase": "aberta", "elegivel": true, "em_leilao": true},
+    "chave": "leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": true,
+    "por": "L5: só a lista oficial de leilões responde se há leilão, e a falta de leitura não a desmente"
+  },
+  "sem leitura e na lista de leiloes com a rodada fechada": {
+    "fatos": {"situacao": null, "fase": "fechada", "em_leilao": true},
+    "chave": "leilao", "acao": "acompanhar", "se_mais_um": null, "anunciado": true,
+    "por": "L5: leilão não acaba junto com a rodada; só a lista oficial diz que acabou"
+  },
+  "erro na lista de leiloes segue nao lido": {
+    "fatos": {"situacao": "ERRO", "fase": "aberta", "em_leilao": true},
+    "chave": "nao_lido", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "ADR 0001: o que a leitura não conhece vem antes de qualquer outra regra"
+  },
+  "sem candidato visivel com a rodada fechada nao se sabe ainda": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "candidatos": 0, "fase": "fechada", "elegivel": false},
+    "chave": "sem_visivel", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "medido em 16/09/2026: dos sem candidato visível, 93,7% ficaram livres, 4,1% registrados, 2,2% travados"
+  },
+  "um visivel com a rodada fechada": {
+    "fatos": {"situacao": "LIBERACAO_LIVRE", "candidatos": 1, "fase": "fechada", "elegivel": true},
+    "chave": "sem_visivel", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "A2: um visível não basta para travar nem para abrir leilão"
+  },
+  "sem leitura com a rodada aberta": {
+    "fatos": {"situacao": null, "candidatos": 0, "fase": "aberta", "elegivel": false},
+    "chave": "nao_lido", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "ADR 0001: sem leitura não é livre nem disputado"
+  },
+  "sem leitura com a rodada fechada": {
+    "fatos": {"situacao": null, "fase": "fechada"},
+    "chave": "nao_lido", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "ADR 0001: sem leitura não é livre nem disputado"
+  },
+  "status 5 espera a proxima rodada": {
+    "fatos": {"situacao": "AGUARDANDO_LIBERACAO", "fase": "fechada", "elegivel": false},
+    "chave": "aguardando", "acao": "aguardar_volta", "se_mais_um": null, "anunciado": false,
+    "por": "S16: o nome travado responde status 5 a partir de 15 min depois do fechamento"
+  },
+  "status 5 na fase da lista": {
+    "fatos": {"situacao": "AGUARDANDO_LIBERACAO", "candidatos": 2, "fase": "lista"},
+    "chave": "aguardando", "acao": "aguardar_volta", "se_mais_um": null, "anunciado": false,
+    "por": "A8: status 5, aguardando processo de liberação; candidatos só contam em liberação"
+  },
+  "livre com a rodada aberta": {
+    "fatos": {"situacao": "LIVRE", "fase": "aberta", "elegivel": true},
+    "chave": "livre", "acao": "registrar", "se_mais_um": null, "anunciado": false,
+    "por": "Res. CGI.br 2017/031, art. 10, V a: livre vai ao primeiro requerente"
+  },
+  "pedido pendente fora da rodada": {
+    "fatos": {"situacao": "LIVRE_COM_TICKET", "candidatos": 2, "fase": "aberta"},
+    "chave": "pendente", "acao": "acompanhar", "se_mais_um": null, "anunciado": false,
+    "por": "R13: pedido comum não pago pode virar registro ou caducar"
+  },
+  "elegivel registrado com a rodada fechada nao e leilao encerrado": {
+    "fatos": {"situacao": "REGISTRADO", "fase": "fechada", "elegivel": true},
+    "chave": "registrado", "acao": "nenhuma", "se_mais_um": null, "anunciado": false,
+    "por": "erro de 14/10/2026: linha.js leilão encerrado; elegível com um pedido só leva pela anuidade"
+  },
+  "indisponivel": {
+    "fatos": {"situacao": "INDISPONIVEL", "fase": "lista"},
+    "chave": "indisponivel", "acao": "nenhuma", "se_mais_um": null, "anunciado": false,
+    "por": "A8: status 3, indisponível, vem com o motivo"
+  },
+  "erro de consulta": {
+    "fatos": {"situacao": "ERRO", "fase": "fechada"},
+    "chave": "nao_lido", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "ADR 0001"
+  },
+  "bloqueio por excesso de consultas": {
+    "fatos": {"situacao": "LIMITADO", "candidatos": 2, "fase": "aberta", "elegivel": true},
+    "chave": "nao_lido", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "ADR 0001; o bloqueio volta com HTTP 200 e status 8 (situacao.classificar)"
+  },
+  "resposta em formato inesperado": {
+    "fatos": {"situacao": "INDESCONHECIDO", "fase": "lista"},
+    "chave": "nao_lido", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "ADR 0001"
+  },
+  "situacao que ninguem conhece nunca e livre": {
+    "fatos": {"situacao": "SITUACAO_NOVA", "candidatos": 0, "fase": "aberta", "elegivel": false},
+    "chave": "nao_lido", "acao": "conferir", "se_mais_um": null, "anunciado": false,
+    "por": "ADR 0001: resposta desconhecida nunca é livre"
+  }
+}

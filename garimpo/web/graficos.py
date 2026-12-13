@@ -185,7 +185,7 @@ def pequenos_multiplos(series: dict[str, list[tuple[date, float]]], titulo: str,
             d = date(ano, 1, 1)
             if t0 <= d <= t1:
                 x = ox + xm(d) * larg_p
-                partes.append(f'<text class="g-eixo" x="{x:.1f}" y="{base + 13}" text-anchor="middle" font-size="11">{ano}</text>')
+                partes.append(f'<text class="g-eixo" x="{x:.1f}" y="{base + 13}" text-anchor="middle">{ano}</text>')
     return _svg(int(altura), "".join(partes), titulo)
 
 

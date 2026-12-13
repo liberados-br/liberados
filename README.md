@@ -133,8 +133,7 @@ python3 exportar_site.py
 
 Gera `site/`: uma versão **somente leitura** da interface, com os mesmos
 filtros, lendo um instantâneo (`site/dados.json`) em vez de consultar o
-Registro.br, mais as páginas de texto, `sitemap.xml`, `robots.txt`,
-`llms.txt` e os lembretes de calendário (`.ics`). O exportador lê o banco
+Registro.br, mais as páginas de texto e os lembretes de calendário (`.ics`). O exportador lê o banco
 local (`dados.db`), alimentado pela interface, por
 `check_dominios.py --banco` ou por `varrer.py`. É exatamente o que roda em
 [liberados.com.br](https://liberados.com.br).
@@ -189,7 +188,6 @@ garimpo/
 │   └── lembretes.py    os .ics de fim de leilão e de cada rodada
 ├── web/            apresentação
 │   ├── paginas.py      monta o site estático a partir de site_modelo/
-│   ├── ramos.py        páginas por ramo de negócio
 │   ├── letras.py       uma página por domínio .com.br de uma letra
 │   ├── graficos.py     os gráficos dos textos, em SVG estático
 │   ├── consultas.py    traduz os filtros da tela em SQL
@@ -202,8 +200,11 @@ garimpo/
 - `casos/` recebe os adaptadores por parâmetro, e os testes injetam falsos.
 - Os scripts na raiz são entradas finas (argparse e impressão).
 - `web/` na raiz tem a interface local (`index.html`, `app.js`,
-  `style.css`) e dois módulos que o site também usa: `disputa.js` (quem
-  disputa um nome) e `pontocom.js` (o `.com` do mesmo nome).
+  `style.css`) e três módulos que o site também usa: `rdap.js` (a
+  consulta ao RDAP do Registro.br e a leitura da resposta, `Rdap.ler`, de
+  onde partem a ficha, a conferência da lista e o painel de quem disputa
+  um nome), `disputa.js` (esse painel) e `pontocom.js` (o `.com` do mesmo
+  nome).
 - `site_modelo/` tem a casca do site (`layout.html`), o estilo, os scripts
   do navegador (`lista/*.js`, os módulos ES da página inicial; `ficha.js`,
   `agenda.js`...) e as páginas da ferramenta em `conteudo/`.

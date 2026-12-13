@@ -11,6 +11,7 @@ const estado = {
   esconderRisco: true,
   visiveis: [],
   rodando: false,
+  linha: null,            // a linha do tempo de /api/resumo (web/linha-do-tempo.js): a fase da regua e do desfecho
 };
 
 const NOMES_FILTRO = {
@@ -26,14 +27,13 @@ const NOMES_FILTRO = {
   risco_marca: 'Risco de marca',
 };
 
-const SELOS = {
-  LIBERACAO_LIVRE: ['sem_competicao', 'sem competição'],
-  LIBERACAO_DISPUTADA: ['disputado', 'disputado'],
-  COMPETITIVO: ['leilao', 'leilão aberto'],
-  LIVRE: ['livre', 'livre agora'],
-  REGISTRADO: ['registrado', 'registrado'],
-  LIMITADO: ['erro', 'bloqueado'],
-  ERRO: ['erro', 'erro'],
+// A classe de cada desfecho (desfecho.js) no CSS do app; o texto do selo e
+// o `curto` do desfecho, o mesmo do site.
+const CLASSE_DO_SELO = {
+  agendado: 'desconhecido', aberto: 'sem_competicao', travou: 'disputado', leilao: 'leilao',
+  trava_ou_leilao: 'disputado', sem_visivel: 'sem_competicao', aguardando: 'disputado',
+  livre: 'livre', pendente: 'disputado', registrado: 'registrado', indisponivel: 'registrado',
+  nao_lido: 'desconhecido',
 };
 
 // --------------------------------------------------------------- utilidades
@@ -75,45 +75,50 @@ function duracao(seg) {
 
 const num = (n) => Number(n).toLocaleString('pt-BR');
 
-const HORAS_DE_AVISO = 48;      // a partir daqui o prazo vira noticia
-const DIA = 24;
+const FUSO = 'America/Sao_Paulo';
 
-function faseDaRodada(inicio, fim) {
-  if (!fim) return null;
-  const abertura = inicio ? new Date(inicio) : null;
-  const fechamento = new Date(fim);
-  if (isNaN(fechamento)) return null;
+/** Dia e hora de um instante (ms) em Brasilia, como "21/10" e "15:00". */
+function diaEHora(ms) {
+  const d = new Date(ms);
+  return [d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: FUSO }),
+    d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: FUSO })];
+}
 
-  const agora = new Date();
-  const horas = (fechamento - agora) / 3600000;
-  const janela = abertura && !isNaN(abertura)
-    ? (fechamento - abertura) / 3600000 : 7 * DIA;
-  const decorrido = Math.min(1, Math.max(0, 1 - horas / janela));
-
-  const dia = fechamento.toLocaleDateString('pt-BR',
-    { day: '2-digit', month: '2-digit' });
-  const hora = fechamento.toLocaleTimeString('pt-BR',
-    { hour: '2-digit', minute: '2-digit' });
-
-  if (horas > HORAS_DE_AVISO) {
+/**
+ * A regua da rodada: a etapa vem da Linha do tempo (a mesma conta do site e
+ * do build, ADR 0003); aqui so as frases do app. Sem linha, null.
+ */
+function faseDaRodada(linha) {
+  if (!linha || !window.LinhaDoTempo) return null;
+  const agora = Date.now();
+  const m = window.LinhaDoTempo.em(linha, agora);
+  const { abre, fecha } = m.rodada;
+  const decorrido = Math.min(1, Math.max(0, (agora - abre) / (fecha - abre)));
+  const [dia, hora] = diaEHora(fecha);
+  const resta = (ms) => window.LinhaDoTempo.falta(Math.max(0, ms - agora) / 1000);
+  if (m.etapa === 'lista') {
+    const [diaAbre, horaAbre] = diaEHora(abre);
     return {
-      fase: 'aberta', decorrido,
-      completo: `Rodada aberta, fecha em ${Math.round(horas / DIA)} dias, `
-              + `dia ${dia} as ${hora}. Candidaturas ainda valem.`,
+      fase: 'lista', decorrido: 0,
+      curto: `abre em ${resta(abre)}`,
+      completo: `A lista saiu. As candidaturas abrem dia ${diaAbre} as ${horaAbre}.`,
     };
   }
-  if (horas > 0) {
-    const resta = horas < 1
-      ? 'menos de uma hora'
-      : `${Math.round(horas)} h`;
+  if (m.etapa === 'aberta') {
+    return {
+      fase: 'aberta', decorrido,
+      completo: `Rodada aberta, fecha em ${resta(fecha)}, dia ${dia} as ${hora}. Candidaturas ainda valem.`,
+    };
+  }
+  if (m.fase === 'aberta') {     // fim e ultimas_horas: as 48 h antes do fechamento
     return {
       fase: 'fim', decorrido,
-      curto: `fecha em ${resta}`,
-      completo: `Rodada aberta, mas fecha em ${resta}, dia ${dia} as ${hora}.`,
+      curto: `fecha em ${resta(fecha)}`,
+      completo: `Rodada aberta, mas fecha em ${resta(fecha)}, dia ${dia} as ${hora}.`,
     };
   }
   // a atribuicao nao e instantanea: leva algumas horas para assentar
-  if (horas > -HORAS_DE_AVISO) {
+  if (m.etapa === 'assentando') {
     return {
       fase: 'assentando', decorrido: 1,
       curto: 'rodada encerrada',
@@ -129,10 +134,10 @@ function faseDaRodada(inicio, fim) {
   };
 }
 
-function pintarFase(rodada) {
+function pintarFase(linha) {
   const regua = document.querySelector('#regua');
   const prazo = document.querySelector('#prazo');
-  const info = faseDaRodada(rodada && rodada.inicio, rodada && rodada.fim);
+  const info = faseDaRodada(linha);
 
   if (!info) {
     if (regua) regua.classList.add('escondido');
@@ -164,7 +169,8 @@ async function carregarResumo() {
   const cardLivres = document.querySelector('[data-filtro="livres"]');
   if (cardLivres) cardLivres.classList.toggle('escondido', !r.livres);
 
-  pintarFase({ inicio: r.rodada_inicio, fim: r.rodada_fim });
+  estado.linha = r.linha || null;
+  pintarFase(estado.linha);
 
   $('#carimbo').textContent = r.total
     ? `${num(r.verificados)} de ${num(r.total)} verificados` : '';
@@ -182,9 +188,21 @@ async function carregarResumo() {
 
 // ------------------------------------------------------------------- tabela
 
+/** A fase da rodada para o desfecho, pela Linha do tempo; sem linha, 'aberta' (como sem datas antes). */
+function faseDoDesfecho() {
+  if (!estado.linha || !window.LinhaDoTempo) return 'aberta';
+  return window.LinhaDoTempo.em(estado.linha, Date.now()).fase;
+}
+
 function selo(item) {
-  const [cls, rotulo] = SELOS[item.status] || ['desconhecido', 'não verificado'];
-  return `<span class="selo ${cls}">${esc(rotulo)}</span>`;
+  // no app a coluna de elegivel vem do banco, com a lista oficial: 0 e nome comum
+  const d = window.Desfecho.de({
+    situacao: item.status || null, candidatos: item.candidatos || 0, fase: faseDoDesfecho(),
+    elegivel: Boolean(item.elegivel), emLeilao: Boolean(item.em_leilao),
+  });
+  // erro e bloqueio da consulta: o desfecho diz "nao lido"; o vermelho avisa quem opera
+  const classe = item.status === 'ERRO' || item.status === 'LIMITADO' ? 'erro' : CLASSE_DO_SELO[d.chave];
+  return `<span class="selo ${classe}">${esc(d.curto)}</span>`;
 }
 
 /**

@@ -99,23 +99,28 @@ function montar() {
   return dialogo;
 }
 
-async function abrirLinks(dominio) {
-  const d = montar();
-  aberto = dominio;
-  d.querySelector('#links-titulo').textContent = `Quem aponta para ${dominio}`;
-  d.querySelector('#links-resumo').textContent = 'Carregando…';
-  d.querySelector('#links-grupos').innerHTML = '';
-  d.querySelector('.links-rolagem').scrollTop = 0;
-  d.querySelector('#links-ficha').href = `/quando-volta/?d=${encodeURIComponent(dominio)}`;
-  if (!d.open) d.showModal();
-  let itens = [];
-  try {
-    itens = await referentesDe(dominio);
-  } catch (e) {
-    if (aberto === dominio) d.querySelector('#links-resumo').textContent = 'Não consegui carregar a lista agora.';
-    return;
+/*
+ * A lista de cada nome, pedida uma vez por visita. O pedido sai ja no
+ * pointerdown da etiqueta (eventos.js, `adiantarLinks`): no celular o dedo
+ * fica ~100 ms na tela antes do clique, e a fatia (estatica, ~200 ms no 4G)
+ * quase sempre chega antes do dialogo abrir. Erro nao fica guardado: o
+ * proximo toque tenta de novo.
+ */
+const pedidos = new Map();
+function adiantarLinks(dominio) {
+  if (!pedidos.has(dominio)) {
+    pedidos.set(dominio, referentesDe(dominio).catch((e) => { pedidos.delete(dominio); throw e; }));
   }
-  if (aberto !== dominio) return;       // outro nome foi aberto no meio
+  return pedidos.get(dominio);
+}
+
+// Quanto o toque espera a lista antes de abrir com "Carregando". Ate
+// 04/10/2026 o dialogo abria sempre vazio, centrado e baixo, e ~200 ms
+// depois pulava para o topo com a lista inteira (medido no celular emulado).
+// Abaixo dos ~400 ms em que a espera vira demora (limiar de Doherty).
+const ESPERA_CHEIO = 250;
+
+function preencher(d, itens) {
   // a etiqueta conta so quem nao e plataforma: o resumo abre com o mesmo numero
   const abertas = itens.filter(([m]) => m === 'p').length;
   const proprios = itens.length - abertas;
@@ -130,6 +135,37 @@ async function abrirLinks(dominio) {
   d.querySelector('#links-grupos').innerHTML = grupos(itens);
 }
 
+async function abrirLinks(dominio) {
+  const d = montar();
+  aberto = dominio;
+  const pedido = adiantarLinks(dominio);
+  const cedo = await Promise.race([
+    pedido.then((itens) => ({ itens }), () => null),
+    new Promise((r) => setTimeout(() => r(null), ESPERA_CHEIO)),
+  ]);
+  if (aberto !== dominio) return;       // outro nome foi aberto no meio
+  d.querySelector('#links-titulo').textContent = `Quem aponta para ${dominio}`;
+  d.querySelector('#links-ficha').href = `/quando-volta/?d=${encodeURIComponent(dominio)}`;
+  if (cedo) {
+    preencher(d, cedo.itens);
+  } else {
+    d.querySelector('#links-resumo').textContent = 'Carregando…';
+    d.querySelector('#links-grupos').innerHTML = '';
+  }
+  d.querySelector('.links-rolagem').scrollTop = 0;
+  if (!d.open) d.showModal();
+  if (cedo) return;
+  let itens = [];
+  try {
+    itens = await pedido;
+  } catch (e) {
+    if (aberto === dominio) d.querySelector('#links-resumo').textContent = 'Não consegui carregar a lista agora.';
+    return;
+  }
+  if (aberto !== dominio) return;
+  preencher(d, itens);
+}
+
 export {
   REFERENTES,
   fnv1a32,
@@ -137,4 +173,5 @@ export {
   referentesDe,
   grupos,
   abrirLinks,
+  adiantarLinks,
 };

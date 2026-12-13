@@ -20,8 +20,8 @@ from datetime import datetime, timezone
 
 from ..dominio import frescor
 from ..dominio.marcas import Risco
-from ..dominio.situacao import (Leitura, Situacao, com_leilao_anunciado,
-                                situacao_de)
+from ..dominio.situacao import (CORTE_TICKETS, Leitura, Situacao,
+                                com_leilao_anunciado, situacao_de)
 
 # marca no `detalhe` de quem virou leilao pela lista, e nao por consulta.
 # Nao pode ficar vazio: limpar_contaminados() trata COMPETITIVO sem detalhe
@@ -75,8 +75,11 @@ MIGRACOES = (
 )
 
 
-def agora() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+def agora(epoch: float | None = None) -> str:
+    """O carimbo de hora local, de agora ou de um instante (epoch) ja lido."""
+    quando = (datetime.now(timezone.utc) if epoch is None
+              else datetime.fromtimestamp(epoch, timezone.utc))
+    return quando.astimezone().isoformat(timespec="seconds")
 
 
 @dataclass
@@ -297,9 +300,9 @@ class Repositorio:
         candidatos = list(candidatos)
         if not candidatos:
             return 0
-        no_banco = {r["dominio"]: (r["status"], r["verificado_em"])
+        no_banco = {r["dominio"]: (r["status"], r["verificado_em"], r["candidatos"])
                     for r in self.con.execute(
-                        "SELECT dominio, status, verificado_em FROM dominios")}
+                        "SELECT dominio, status, verificado_em, candidatos FROM dominios")}
 
         novos, trocar = [], []
         for c in candidatos:
@@ -312,10 +315,16 @@ class Repositorio:
                 continue
             if status is None:
                 continue
-            status_banco, quando_banco = no_banco[c.dominio]
+            status_banco, quando_banco, candidatos_banco = no_banco[c.dominio]
             if (status_banco is None or (frescor.epoch(c.verificado_em) or 0)
                     > (frescor.epoch(quando_banco) or 0)):
-                trocar.append((status, c.candidatos, c.verificado_em,
+                candidatos_novos = c.candidatos
+                # dentro da rodada a contagem so cresce (S3): leitura mais nova
+                # mas cortada em 10 pelo avail nao apaga a recontagem maior
+                if (status_banco == status and candidatos_novos == CORTE_TICKETS
+                        and (candidatos_banco or 0) > candidatos_novos):
+                    candidatos_novos = candidatos_banco
+                trocar.append((status, candidatos_novos, c.verificado_em,
                                c.chegada_min, c.chegada_max, c.dominio))
 
         self.con.executemany("""
@@ -413,6 +422,32 @@ class Repositorio:
         self.con.execute("UPDATE dominios SET nota_pessoal=? WHERE dominio=?",
                          (texto, dominio))
         self.con.commit()
+
+    def esvaziar(self) -> int:
+        """
+        Apaga o pool inteiro, com as leituras e a curva. So para banco
+        descartavel, cujo conteudo mora em outro lugar e volta ao montar o
+        pool (o instantaneo e as leituras locais que o varrer.py repoe).
+        """
+        cur = self.con.execute("DELETE FROM dominios")
+        self.con.execute("DELETE FROM ritmo")
+        self.con.commit()
+        return cur.rowcount
+
+    def podar(self, manter) -> int:
+        """
+        Apaga as linhas sem leitura que nao estao em `manter` (o pool da
+        rodada), exceto as postas a mao. O que sobra de outra rodada, ou de
+        uma leitura apagada, nao vira alvo de varredura como "nunca lido".
+        """
+        manter = set(manter)
+        sobras = [(r["dominio"],) for r in self.con.execute(
+                      "SELECT dominio FROM dominios "
+                      "WHERE status IS NULL AND fonte != 'manual'")
+                  if r["dominio"] not in manter]
+        self.con.executemany("DELETE FROM dominios WHERE dominio=?", sobras)
+        self.con.commit()
+        return len(sobras)
 
     def esquecer_leituras(self) -> int:
         """

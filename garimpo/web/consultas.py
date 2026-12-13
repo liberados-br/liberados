@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from datetime import datetime, timezone
+
 from ..adaptadores.repositorio import Candidato, Repositorio
+from ..dominio import linha_do_tempo
 from ..dominio.situacao import Situacao
 
 # Cada filtro e uma clausula WHERE. "joias" e o cruzamento que da nome ao
@@ -105,6 +108,14 @@ class Consultas:
                       "total_elegiveis", "total_em_leilao",
                       "rodada_inicio", "rodada_fim"):
             dados[chave] = self._repo.meta(chave)
+        # a linha do tempo da rodada (web/linha-do-tempo.js), a mesma conta
+        # que o site le no dados.json; None sem as datas da lista
+        try:
+            dados["linha"] = linha_do_tempo.linha_do_tempo(
+                dados["rodada_inicio"], dados["rodada_fim"], gerado=datetime.now(timezone.utc),
+                tem_leituras=bool(dados["verificados"]))
+        except TypeError:
+            dados["linha"] = None
         return dados
 
     def alvos(self, filtro: str, limite: int,

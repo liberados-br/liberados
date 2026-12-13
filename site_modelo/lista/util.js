@@ -77,6 +77,18 @@ function num(n) {
   return n.toLocaleString('pt-BR');
 }
 
+/**
+ * Traduz um pedaco de frase antes de junta-lo a outros num texto so: nas
+ * paginas em ingles e espanhol o tradutor (site_modelo/traducao.js) troca cada
+ * no de texto inteiro pelo dicionario, e uma frase feita de tres sentencas
+ * opcionais pediria um padrao para cada combinacao. Em portugues devolve o
+ * texto como esta.
+ */
+function tr(texto) {
+  const t = globalThis.Traducao && globalThis.Traducao.texto(texto);
+  return t || texto;
+}
+
 const agoraSeg = () => Math.floor(Date.now() / 1000);
 
 function idadeTexto(segundos) {
@@ -119,6 +131,7 @@ export {
   agoraMs,
   agoraDaPagina,
   num,
+  tr,
   agoraSeg,
   idadeTexto,
   frescorDe,

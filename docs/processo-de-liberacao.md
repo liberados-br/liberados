@@ -142,6 +142,29 @@ leitura), 2,2% travados, 0,05% livres com pedido novo. Taxa de escondido
 entre os resolvidos por nota: abaixo de 50, 3% (14/445); 50 a 64, 9%
 (37/416); 65 a 79, 12% (49/405); 80+, 4 de 8.
 
+**Medido em 23/10/2026** (das 20h a 21h de Brasília, dois dias depois do
+fechamento da rodada de outubro): amostra de 1.334 dos 20.693 nomes com 0
+visíveis no instantâneo de 21/10, 12h57, duas horas antes do fechamento,
+com a lista relida nas 24 h anteriores. Na amostra: 988 livres, 238
+registrados (candidato escondido ou chegado depois da leitura), 63
+travados e 45 fora da rodada com pedido pendente. Ponderado pela amostra,
+6% dos "0" tinham um candidato. A taxa entre os resolvidos sobe com a nota
+muito mais que em setembro: abaixo de 50, 4% (18/449); 50 a 64, 13%
+(55/437); 65 a 79, 48% (154/323); 80+, 11 de 17. Ponderado sobre os
+20.693 (pesos por faixa do `desfecho.csv`): 93,5%
+livres, 5,5% registrados, 0,7% travados, 0,3% livres com pedido novo. Palavra em português,
+23% (76/209). Com leitura de duas horas antes do fim, "chegou depois" pesa
+menos que em setembro, quando a leitura tinha seis dias; as duas causas
+continuam indistinguíveis pelo desfecho. **Mas a consulta foi dois dias
+depois do fechamento**, e o nome sem candidato volta livre na hora (R13):
+"registrado" inclui também pedido comum feito depois do fechamento (os 45
+com pedido pendente na amostra são esse caso, ainda não pago). Em setembro
+a consulta foi 3 a 4 h depois. A data do evento `registration` no RDAP
+separaria os casos; não consultado. Próxima rodada: rodar o desfecho nas
+primeiras horas depois do fechamento. Com essa ressalva, para os nomes de
+nota 65 ou mais um "0" duas horas antes do fechamento é quase cara ou
+coroa.
+
 ## Os tickets são um contador global (medido em 12/09/2026)
 
 O número do ticket é sequencial e único para o Registro.br inteiro, não por
@@ -206,8 +229,8 @@ pública não explica. Detalhe das fontes em
   reserved because it was already offered in more than 6 release
   processes". A Res. 2017/031 revogou essa reserva, pôs o leilão no lugar
   (o processo competitivo) e devolveu à liberação os nomes já reservados
-  por ela. Na prática confere: `fao.org.br` passou 57 rodadas seguidas na
-  lista sem virar reservado (S13).
+  por ela. Na prática confere: `codigolivre.org.br` passou 74 rodadas
+  seguidas na lista sem virar reservado (S13).
 - **Outras reservas que a consulta pública não nomeia**: "reserved for
   being a known brand", "reserved by court order", "reserved by the
   Brazilian Internet Steering Committee", "is a dirty word". Um `status: 3`
@@ -245,5 +268,14 @@ pública não explica. Detalhe das fontes em
 A rodada é mensal, começa na segunda quarta-feira e dura 7 dias. A lista de
 domínios participantes sai **2 dias antes** do início.
 `garimpo/dominio/calendario.py` calcula as datas por essa regra.
+
+**A hora da lista não é oficial, é medida:** 10h00 de Brasília em 86 das 88
+listas guardadas com o cabeçalho "Arquivo gerado em" (set/2017 a ago/2026,
+medido em 12/10/2026; a de set/2026 também). Até lá a URL serve a lista do
+mês anterior. As duas exceções saíram depois das 10h (set/2017, no dia da
+abertura; nov/2025, na véspera às 18h45), então "já passou das 10h" ainda
+pede conferir o período no cabeçalho. Detalhe e feriados na L7 de
+[`limitacoes-registrobr.md`](limitacoes-registrobr.md); no código,
+`calendario.HORA_LISTA`.
 
 Rodadas anunciadas no momento desta revisão: **14/10/2026** e **11/11/2026**.

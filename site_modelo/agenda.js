@@ -16,7 +16,12 @@
  *     url, alarmeMinutos, uid,
  *     servido,                          // caminho de um .ics do site, se houver
  *     arquivo,                          // nome do .ics de reserva
+ *     avisos,                           // {origem}: a linha "E-mail" (avisos.js)
  *   })
+ *
+ * A linha "E-mail" entra so nas janelas da rodada (fase.js passa `avisos`):
+ * a lista de e-mails e da rodada, e na janela de um nome ela prometeria um
+ * aviso daquele nome que ninguem manda. Some para quem ja deu um e-mail.
  *
  * O dialogo e criado na primeira vez, com as classes que o leilao ja usava
  * (.dialogo, .opcoes-lembrete).
@@ -71,8 +76,10 @@
   /** O texto do .ics (RFC 5545), com alarme. */
   function ics(ev) {
     const texto = (s) => String(s).replace(/[\\,;]/g, (c) => '\\' + c).replace(/\n/g, '\\n');
+    // o UID guarda o sufixo antigo: o calendario casa o evento ja importado
+    // por ele, e um sufixo novo o duplicaria (o PRODID pode mudar)
     const linhas = [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//liberado//agenda//PT',
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Liberados//agenda//PT',
       'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
       `UID:${ev.uid || utc(ev.inicio)}@liberado`,
       `DTSTAMP:${utc(new Date())}`,
@@ -112,7 +119,12 @@
     URL.revokeObjectURL(a.href);
   }
 
-  function abrir(ev) {
+  function abrir(original) {
+    // nas paginas em ingles e espanhol, o titulo e o texto do evento saem do
+    // site para o calendario da pessoa: passam pelo dicionario antes
+    // (site_modelo/traducao.js); o resto da janela o tradutor ja ve na tela
+    const tr = (t) => (t && window.Traducao && window.Traducao.texto(t)) || t;
+    const ev = { ...original, titulo: tr(original.titulo), detalhes: tr(original.detalhes) };
     const d = montar();
     const detalhes = ev.detalhes + (ev.url ? ` ${ev.url}` : '');
     const google = 'https://calendar.google.com/calendar/render?' + new URLSearchParams({
@@ -138,7 +150,18 @@
     const nota = d.querySelector('#agenda-nota');
     nota.textContent = ev.nota || '';
     nota.hidden = !ev.nota;
-    d.querySelector('#agenda-opcoes').replaceChildren(...ordem.map((k) => opcoes[k]));
+    const linhas = ordem.map((k) => opcoes[k]);
+    if (ev.avisos && window.Avisos && !window.Avisos.inscrito()) {
+      const email = document.createElement('div');
+      email.className = 'opcao-email';
+      const titulo = document.createElement('strong');
+      titulo.textContent = 'E-mail';
+      const detalhe = document.createElement('span');
+      detalhe.textContent = 'A lista no dia em que sair, a abertura e o último dia';
+      email.append(titulo, detalhe, window.Avisos.campo(ev.avisos.origem, 'Avisar'));
+      linhas.unshift(email);
+    }
+    d.querySelector('#agenda-opcoes').replaceChildren(...linhas);
     d.showModal();
   }
 

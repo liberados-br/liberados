@@ -16,6 +16,7 @@ processo competitivo, e ja transformou 370 respostas bloqueadas em falsos
 
 import datetime
 import re
+import shutil
 import subprocess
 import json
 import os
@@ -182,9 +183,26 @@ class TestMarcas(unittest.TestCase):
         self.assertEqual(avaliar("airnb").risco, Risco.RISCO)
 
     def test_marca_embutida(self):
-        avaliacao = avaliar("lojanike")
+        avaliacao = avaliar("myappleshop")
         self.assertEqual(avaliacao.risco, Risco.ATENCAO)
-        self.assertIn("nike", avaliacao.motivo)
+        self.assertIn("apple", avaliacao.motivo)
+
+    def test_marca_inventada_dentro_do_nome_e_risco(self):
+        """bradescosaudeodonto, santanderempresarial: o cybersquatting que
+        o SACI-Adm devolve ao titular. Ganha a etiqueta, nao so atencao."""
+        for nome, marca in (("bradescosaudeodonto", "bradesco"),
+                            ("santanderempresarial", "santander"),
+                            ("tiktokcompras", "tiktok"),
+                            ("maquinaspagbank", "pagbank")):
+            avaliacao = avaliar(nome)
+            self.assertEqual(avaliacao.risco, Risco.RISCO, nome)
+            self.assertIn(marca, avaliacao.motivo)
+
+    def test_grupos_de_marca_sao_da_lista(self):
+        from garimpo.dominio.marcas import DISTINTIVAS, MARCAS, SO_EXATA
+        self.assertLessEqual(SO_EXATA, MARCAS)
+        self.assertLessEqual(DISTINTIVAS, MARCAS)
+        self.assertFalse(SO_EXATA & DISTINTIVAS)
 
     def test_sigla_curta(self):
         self.assertEqual(avaliar("xyz").risco, Risco.ATENCAO)
@@ -207,12 +225,15 @@ class TestMarcas(unittest.TestCase):
         da America Latina), estava no top 10 de setembro como OK."""
         self.assertEqual(avaliar("farm").risco, Risco.RISCO)
 
-    def test_marca_curta_ainda_pega_substring_generica(self):
-        """farm entrar na lista fixa tem o mesmo efeito colateral que azul
-        (ja aceito: azulejo vira ATENCAO por causa da Azul aerea) -- nao e
-        regressao nova, e o MINIMO_SUBSTRING de sempre."""
-        self.assertEqual(avaliar("azulejo").risco, Risco.ATENCAO)
-        self.assertEqual(avaliar("farmacia").risco, Risco.ATENCAO)
+    def test_marca_que_e_palavra_comum_so_vale_exata(self):
+        """Na rodada de 09/09/2026, "amil" estava dentro de 326 nomes
+        (familia, camila), "farm" de 158 (farmacia), "terra" de 165
+        (terraplanagem). Dentro de outro nome nao contam; sozinhas, sim."""
+        for nome in ("azulejo", "farmacia", "familiatoledo", "terraplanagem",
+                     "casasnapraia", "rendanainternet", "uberlandia"):
+            self.assertEqual(avaliar(nome).risco, Risco.OK, nome)
+        self.assertEqual(avaliar("azul").risco, Risco.RISCO)
+        self.assertEqual(avaliar("farm").risco, Risco.RISCO)
 
     def test_parece_marca_e_so_o_reconhecimento_por_nome(self):
         """parece_marca() reavalia na hora de montar a pagina (paginas.py),
@@ -220,7 +241,9 @@ class TestMarcas(unittest.TestCase):
         nem site popular (pede o Tranco, que a pagina nao tem)."""
         from garimpo.dominio.marcas import parece_marca, parece_marca_dominio
         self.assertTrue(parece_marca("brasiltelecom"))
-        self.assertTrue(parece_marca("lojanike"))          # marca embutida
+        self.assertTrue(parece_marca("lojabradesco"))      # marca embutida
+        self.assertTrue(parece_marca("myappleshop"))        # embutida, so atencao
+        self.assertFalse(parece_marca("farmacia"))          # farm so vale exata
         self.assertTrue(parece_marca("googles"))            # typosquat
         self.assertFalse(parece_marca("xyz"))               # sigla curta: nao conta aqui
         self.assertFalse(parece_marca("remedio"))
@@ -238,6 +261,15 @@ class TestInstantaneo(unittest.TestCase):
             Candidato("bloqueado.com.br", nota=50,
                       situacao=Situacao.LIMITADO, candidatos=0),
         ]
+
+    def test_linha_exportada_tem_a_largura_e_as_posicoes_de_linha_py(self):
+        meta = instantaneo.Metadados(gerado_em="2026-09-09T21:00:00-03:00")
+        dados = instantaneo.exportar(self._amostra(), meta)
+        for item in dados["itens"]:
+            self.assertEqual(len(item), instantaneo.LARGURA)
+        muro = next(i for i in dados["itens"] if i[instantaneo.I_DOMINIO] == "muro.com.br")
+        self.assertEqual(dados["status"][muro[instantaneo.I_SITUACAO]], "COMPETITIVO")
+        self.assertEqual(muro[instantaneo.I_CANDIDATOS], 4)
 
     def test_ida_e_volta_preserva_o_essencial(self):
         meta = instantaneo.Metadados(gerado_em="2026-09-09T21:00:00-03:00")
@@ -294,6 +326,24 @@ class TestRepositorio(unittest.TestCase):
         restaurados = self.repo.restaurar(historico)
         self.assertEqual(restaurados, 1)
         self.assertIsNotNone(self.repo.um("sumiu.com.br"))
+
+    def test_restaurar_leitura_cortada_em_10_nao_apaga_a_recontagem(self):
+        """Visto em 20/10/2026 pela varredura e achado de novo em 24/10 pela juncao: uma
+        leitura mais nova mas cortada em 10 (sem RDAP) nao baixa a contagem de 17."""
+        d = "leilao.com.br"
+        self.repo.gravar_pool([Candidato(d, nota=50)])
+        self.repo.gravar_leitura(d, Leitura(Situacao.COMPETITIVO, 17, "rdap=17", 6))
+        antes = self.repo.um(d).verificado_em
+        mais_novo = "2099-01-01T00:00:00+00:00"
+        self.repo.restaurar([Candidato(d, nota=50, situacao=Situacao.COMPETITIVO,
+                                       candidatos=10, verificado_em=mais_novo)])
+        guardado = self.repo.um(d)
+        self.assertEqual((guardado.candidatos, guardado.verificado_em), (17, mais_novo))
+        # contagem menor mas nao cortada, ou outra situacao: a leitura mais nova manda
+        self.repo.restaurar([Candidato(d, nota=50, situacao=Situacao.COMPETITIVO,
+                                       candidatos=12, verificado_em="2099-01-02T00:00:00+00:00")])
+        self.assertEqual(self.repo.um(d).candidatos, 12)
+        self.assertNotEqual(antes, mais_novo)
 
     def test_restaurar_nao_sobrescreve_o_mais_novo(self):
         self.repo.gravar_pool([Candidato("x.com.br", nota=50)])
@@ -363,6 +413,25 @@ class TestRepositorio(unittest.TestCase):
         self.assertIs(self.repo.um("real.com.br").situacao, Situacao.COMPETITIVO)
 
 
+# Para os roteiros do node que rodam o site com web/rdap.js e web/disputa.js inteiros: o RDAP
+# falso responde pelo fetch (a costura de rede de verdade) e o arquivo toma o
+# caminho do navegador (`module` some para ele). O roteiro roda com cwd na raiz.
+_RDAP_FALSO = """
+const ehRdap = (url) => String(url).startsWith('https://rdap.registro.br/');
+const rdapFalso = (respostas, aoChamar) => async (url) => {
+  const caminho = String(url).slice('https://rdap.registro.br/'.length);
+  if (aoChamar) aoChamar(caminho);
+  const [status, recurso, json] = (typeof respostas === 'function' ? respostas(caminho) : respostas[caminho]) || [404, '', null];
+  return { status, ok: status >= 200 && status < 300,
+           headers: { get: (h) => (h === 'nicbr-resource' ? recurso : null) }, json: async () => json };
+};
+// rdap.js, disputa.js e desfecho.js, os classicos que a ficha le por window, como as paginas os carregam
+const carregarDisputa = () => {
+  for (const f of ['web/rdap.js', 'web/disputa.js', 'web/desfecho.js']) new Function('module', require('fs').readFileSync(f, 'utf8'))(undefined);
+};
+"""
+
+
 def _fonte_da_lista() -> str:
     """
     O texto dos modulos da pagina inicial (site_modelo/lista/*.js), juntos.
@@ -375,10 +444,340 @@ def _fonte_da_lista() -> str:
     # entre duas funcoes vizinhas; modulo novo entra no fim
     ordem = ("estado util busca filtros linha tabela resumo fase relogio painel porpagina "
              "csv conferencia acompanhados contagem compartilhada endereco rodada "
-             "seletores eventos app").split()
+             "seletores eventos app selecao cartoes").split()
     nomes = [n[:-3] for n in os.listdir(pasta) if n.endswith(".js")]
     nomes.sort(key=lambda n: (ordem.index(n) if n in ordem else len(ordem), n))
     return "\n".join(open(os.path.join(pasta, f"{n}.js"), encoding="utf-8").read() for n in nomes)
+
+
+def _fonte_do_modulo(nome: str) -> str:
+    """O texto de um modulo da lista (site_modelo/lista/<nome>.js), para os contratos que so o texto prova."""
+    pasta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site_modelo", "lista")
+    with open(os.path.join(pasta, f"{nome}.js"), encoding="utf-8") as f:
+        return f.read()
+
+
+_NODE_MINIMO = (22, 12)   # modulo ES em .js sem package.json, sem flag
+_node_versao: dict = {}
+
+
+def _js(corpo, entrada=None, *, dom=False, agora=None, tz=None, janela=None, pasta=None):
+    """
+    Roda `corpo` (corpo de funcao async, com return) no node, com `L` (todos os
+    exports de site_modelo/lista/, menos app.js), `D` (web/desfecho.js) e
+    `entrada` (este JSON). `dom=True` liga, antes do import, o document inerte
+    (com addEventListener/dispatchEvent de verdade), localStorage e
+    sessionStorage em memoria; `agora` (ISO) para o relogio; `tz` e o fuso;
+    `janela` e {nome: expressao JS} posta em window antes do import (os
+    adaptadores; carregar('web/x.js') roda um script classico do site).
+    Detalhes em modulos_no_node.mjs. Pula sem node ou com node antigo.
+    """
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        raise unittest.SkipTest("sem node")
+    if node not in _node_versao:
+        bruto = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v")
+        _node_versao[node] = tuple(int(x) for x in bruto.split(".")[:2])
+    if _node_versao[node] < _NODE_MINIMO:
+        raise unittest.SkipTest(f"node {_node_versao[node]} antigo para os modulos ES (minimo {_NODE_MINIMO})")
+    raiz = os.path.dirname(os.path.abspath(__file__))
+    pedido = {"corpo": corpo, "entrada": entrada, "dom": dom, "agora": agora, "janela": janela or {},
+              "pasta": pasta}
+    ambiente = dict(os.environ, **({"TZ": tz} if tz else {}))
+    r = subprocess.run([node, "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
+                        os.path.join(raiz, "modulos_no_node.mjs")],
+                       input=json.dumps(pedido), capture_output=True, text=True, encoding="utf-8", env=ambiente)
+    if r.returncode:
+        raise AssertionError(f"modulos_no_node.mjs falhou:\n{r.stderr[-4000:]}")
+    return json.loads(r.stdout)
+
+
+# O comeco de todo teste da lista pelo _lista_js: os indices de situacao do
+# Python (instantaneo.SITUACOES), $ e clicar(seletor, tipo) sobre o document
+# inerte, e montar(itens, extra), que poe um instantaneo minimo no estado
+# a linha do tempo (garimpo/dominio/linha_do_tempo.py) da rodada de montar(): o canal
+# que o dados.json leva e de onde lista/fase.js tira a fase
+from garimpo.dominio import linha_do_tempo as _linha_do_tempo
+_LINHA_DA_LISTA = _linha_do_tempo.linha_do_tempo(
+    "2026-10-14T18:00:00Z", "2026-10-21T18:00:00Z", gerado="2026-10-15T14:00:00Z", tem_leituras=True)
+
+_MONTAR_LISTA = """
+L.definirIndices(entrada.status);
+const $ = (s) => document.querySelector(s);
+const clicar = (s, tipo = 'click') => $(s).dispatchEvent({ type: tipo, target: $(s) });
+const montar = (itens, extra = {}) => {
+  L.estado.dados = { itens, status: entrada.status, gerado_em: '2026-10-15T14:00:00Z', motivos: [],
+    categorias: [], rodada: { inicio: '2026-10-14T18:00:00Z', fim: '2026-10-21T18:00:00Z' },
+    linha: entrada.linha, ...extra };
+  L.estado.porDominio = new Map(itens.map((it) => [it[L.D], it]));
+};
+"""
+
+
+def _lista_js(corpo, entrada=None, *, agora="2026-10-15T15:00:00Z", janela=None, tz=None):
+    """_js com o document inerte, o relogio parado em `agora` (rodada de 14/10 aberta) e _MONTAR_LISTA;
+    `entrada` chega ao corpo como entrada.e."""
+    status = [s.value for s in instantaneo.SITUACOES]
+    return _js(_MONTAR_LISTA + corpo, {"status": status, "e": entrada, "linha": _LINHA_DA_LISTA},
+               dom=True, agora=agora, janela=janela, tz=tz)
+
+
+# A fila da conferencia ao vivo com o RDAP falso: responder(fn) troca window.Rdap
+# (fn recebe o nome e devolve a leitura), consultas guarda cada nome consultado,
+# esvaziar() espera a fila andar ate o fim (a pausa entre consultas nao espera)
+_FILA_JS = """
+const linha = (d, e = 0) => [d, L.iSemComp, 0, 50, e, [], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const consultas = [];
+const responder = (fn) => { window.Rdap = { estado: async (d) => { consultas.push(d); return fn(d); } }; };
+const esvaziar = async () => { while (L.fila.rodando) await new Promise((pronto) => setTimeout(pronto, 0)); };
+"""
+
+
+def _busca_na_lista(dominios, textos):
+    """Os rotulos (sem extensao, ordenados) que cada texto casa, por L.modoDaBusca e L.casaBusca: a linha
+    guarda o rotulo normalizado no RN de estado.js, como na pagina."""
+    return _js("""
+        const linhas = entrada.dominios.map((d) => { const it = []; it[L.D] = d; return it; });
+        const r = {};
+        for (const t of entrada.textos) {
+          const q = L.modoDaBusca(t);
+          r[t] = linhas.filter((it) => L.casaBusca(it, q)).map((it) => it[L.D].split('.')[0]).sort();
+        }
+        return r;""", {"dominios": dominios, "textos": textos})
+
+
+class TestModulosDaLista(unittest.TestCase):
+    """O contrato dos modulos da pagina inicial com quem os testa: cada um importa sem agir e
+    cada export e um nome so em `L` (ver _js e modulos_no_node.mjs)."""
+
+    PASTA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site_modelo", "lista")
+
+    def test_indices_da_linha_sao_os_de_garimpo_dominio_linha(self):
+        """Toda coluna de estado.js (D..CM) tem a posicao de dominio/linha.py; RN, o rotulo da
+        busca so na memoria do navegador, fica depois da ultima (LARGURA)."""
+        from garimpo.dominio import linha
+        r = _js("""
+            return Object.fromEntries(['D','SS','C','N','E','M','MK','EL','VF','CL','CH1','CH2',
+                                       'CT','LK','SN','CM','RN'].map((k) => [k, L[k]]));""")
+        esperado = {
+            "D": linha.I_DOMINIO, "SS": linha.I_SITUACAO, "C": linha.I_CANDIDATOS, "N": linha.I_NOTA,
+            "E": linha.I_ELEGIVEL, "M": linha.I_MOTIVOS, "MK": linha.I_RISCO, "EL": linha.I_EM_LEILAO,
+            "VF": linha.I_VERIFICADO, "CL": linha.I_CLASSE, "CH1": linha.I_CHEGADA_MIN,
+            "CH2": linha.I_CHEGADA_MAX, "CT": linha.I_CATEGORIAS, "LK": linha.I_LINKS,
+            "SN": linha.I_SINAL, "CM": linha.I_COM, "RN": linha.LARGURA,
+        }
+        self.assertEqual(r, esperado)
+        posicoes = [v for k, v in esperado.items() if k != "RN"]
+        self.assertEqual(sorted(posicoes), list(range(linha.LARGURA)))   # sem buraco nem repeticao
+
+    def test_o_instantaneo_grava_a_linha_nas_posicoes_de_linha_py(self):
+        from garimpo.casos import instantaneo
+        from garimpo.dominio import linha
+        for nome in ("I_DOMINIO", "I_SITUACAO", "I_COM", "LARGURA"):
+            self.assertIs(getattr(instantaneo, nome), getattr(linha, nome))
+
+    def test_todo_modulo_menos_o_app_importa_e_cada_export_e_um_nome_de_L(self):
+        arquivos = sorted(n for n in os.listdir(self.PASTA) if n.endswith(".js"))
+        self.assertIn("app.js", arquivos)
+        modulos = [os.path.join(self.PASTA, n) for n in arquivos if n != "app.js"]
+        r = _js("""
+            const { pathToFileURL } = await import('node:url');
+            const por = {};
+            for (const m of entrada) por[m] = Object.keys(await import(pathToFileURL(m).href));
+            return { por, L: Object.keys(L) };""", modulos)
+        self.assertEqual(sorted(r["por"]), sorted(modulos))
+        for modulo, nomes in r["por"].items():
+            self.assertTrue(nomes, modulo)
+        todos = [n for nomes in r["por"].values() for n in nomes]
+        self.assertEqual(sorted(todos), sorted(r["L"]))
+        self.assertEqual(len(set(todos)), len(todos))
+
+
+    def test_L_acompanha_o_estado_do_modulo(self):
+        # os indices de situacao nascem em definirIndices: L le o binding vivo, nao uma copia
+        status = [s.value for s in instantaneo.SITUACOES]
+        r = _js("const antes = L.iLeilao; L.definirIndices(entrada); return [antes ?? null, L.iLeilao];", status)
+        self.assertEqual(r, [None, status.index("COMPETITIVO")])
+
+    def _pasta_com(self, arquivos):
+        pasta = tempfile.mkdtemp()
+        for nome, texto in arquivos.items():
+            with open(os.path.join(pasta, nome), "w", encoding="utf-8") as f:
+                f.write(texto)
+        return pasta
+
+    def test_modulo_que_age_no_import_derruba_o_pedido(self):
+        for efeito in ("setTimeout(() => {}, 10)", "fetch('dados.json')", "setInterval(() => {}, 10)",
+                       "document.title"):
+            with self.subTest(efeito=efeito):
+                pasta = self._pasta_com({"a.js": f"try {{ {efeito}; }} catch (e) {{}}\nexport const a = 1;\n"
+                                         if efeito != "document.title" else f"{efeito};\nexport const a = 1;\n"})
+                with self.assertRaises(AssertionError) as erro:
+                    _js("return L.a;", pasta=pasta)
+                self.assertRegex(str(erro.exception), r"efeito no import|document is not defined")
+        # o mesmo modulo sem o efeito passa
+        self.assertEqual(_js("return L.a;", pasta=self._pasta_com({"a.js": "export const a = 1;\n"})), 1)
+
+    def test_dois_modulos_com_o_mesmo_export_derrubam_o_pedido(self):
+        pasta = self._pasta_com({"a.js": "export const x = 1;\n", "b.js": "const x = 2;\nexport { x };\n"})
+        with self.assertRaises(AssertionError) as erro:
+            _js("return L.x;", pasta=pasta)
+        self.assertIn("export repetido: x em a.js e b.js", str(erro.exception))
+
+
+def _imports_da_lista() -> dict:
+    """modulo -> os modulos da pasta que ele importa (os `import ... from './x.js'` do topo)."""
+    pasta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site_modelo", "lista")
+    grafo = {}
+    for n in sorted(os.listdir(pasta)):
+        if n.endswith(".js"):
+            texto = open(os.path.join(pasta, n), encoding="utf-8").read()
+            grafo[n[:-3]] = set(re.findall(r"^import [^;]*? from '\./([a-z]+)\.js'", texto, re.M | re.S))
+    return grafo
+
+
+def _em_ciclo(grafo) -> set:
+    """Os modulos que alcancam a si mesmos pelos imports."""
+    def alcanca(origem):
+        visto, pilha = set(), list(grafo[origem])
+        while pilha:
+            m = pilha.pop()
+            if m not in visto:
+                visto.add(m)
+                pilha.extend(grafo.get(m, ()))
+        return visto
+    return {m for m in grafo if m in alcanca(m)}
+
+
+class TestSelecaoDaLista(unittest.TestCase):
+    """O motor da lista (lista/selecao.js): filtro, ordem e contagem sem DOM e sem o estado da
+    pagina, pela interface L.selecionar (entrada -> saida)."""
+
+    # [dominio, situacao, candidatos, nota, ...]: CT (10) e o bit do ramo, LK (13) os links,
+    # CM (15) a faixa do .com; as posicoes saem de L, nao daqui
+    LINHAS = """
+const linha = (d, { s = 0, c = 0, n = 50, ct = 0, lk = 0, cm = 0 } = {}) => {
+  const it = new Array(16).fill(0);
+  it[L.D] = d; it[L.SS] = s; it[L.C] = c; it[L.N] = n; it[L.CT] = ct; it[L.LK] = lk; it[L.CM] = cm;
+  return it;
+};
+const nomes = (r) => r.itens.map((it) => it[L.D]);
+const base = [
+  linha('a.com.br', { n: 70, ct: 1, cm: 6, s: 0 }),
+  linha('bb.net.br', { n: 90, ct: 2, cm: 0, s: 1, c: 3 }),
+  linha('ccc.com.br', { n: 80, ct: 3, cm: 3, s: 1, c: null, lk: [5, 1] }),
+  linha('d.com.br', { n: 60, ct: 0, cm: 1, s: 0, c: 1, lk: [9, 0] }),
+];
+const sit = (it) => (it[L.SS] ? 'disputado' : 'sem_competicao');
+const escolha = (extra = {}) => ({ passa: () => true, situacaoDe: sit, ...extra });
+"""
+
+    def selecionar(self, corpo):
+        return _js(self.LINHAS + corpo)
+
+    def test_contagem_de_um_seletor_respeita_os_outros_e_nao_ele_mesmo(self):
+        r = self.selecionar("""
+            const r = L.selecionar(base, escolha({ extensao: 'com.br', situacao: 'sem_competicao' }));
+            return { itens: nomes(r), ...r.contagens };""")
+        self.assertEqual(r["itens"], ["a.com.br", "d.com.br"])
+        # a extensao conta com a situacao valendo, mas sem a propria extensao
+        self.assertEqual(r["porExt"], {"com.br": 2})
+        # a situacao conta com a extensao valendo, mas sem a propria situacao
+        self.assertEqual(r["porSit"], {"sem_competicao": 2, "disputado": 1})
+        self.assertEqual(r["porCat"], [1])
+        self.assertEqual(r["porCom"], {"6": 1, "1": 1})
+        # escolher .com.br nao zera as outras extensoes
+        so_ext = self.selecionar("return L.selecionar(base, escolha({ extensao: 'com.br' })).contagens.porExt;")
+        self.assertEqual(so_ext, {"com.br": 3, "net.br": 1})
+
+    def test_categoria_e_faixa_do_com(self):
+        r = self.selecionar("""
+            return [nomes(L.selecionar(base, escolha({ categoria: 1 }))),
+                    nomes(L.selecionar(base, escolha({ com: 'cem_mil' }))),
+                    L.selecionar(base, escolha({ com: 'cem_mil' })).contagens.porCat];""")
+        self.assertEqual(r[0], ["bb.net.br", "ccc.com.br"])
+        self.assertEqual(r[1], ["ccc.com.br", "a.com.br"])
+        self.assertEqual(r[2], [2, 1])
+
+    def test_ordens(self):
+        r = self.selecionar("""
+            const r = {};
+            for (const o of Object.keys(L.ORDENADORES).concat(['desconhecida']))
+              r[o] = nomes(L.selecionar(base, escolha({ ordem: o })));
+            return r;""")
+        self.assertEqual(r["nota"], ["bb.net.br", "ccc.com.br", "a.com.br", "d.com.br"])
+        self.assertEqual(r["desconhecida"], r["nota"])
+        # sem leitura (null) vai para o fim nas duas direcoes
+        self.assertEqual(r["menos_candidatos"], ["a.com.br", "d.com.br", "bb.net.br", "ccc.com.br"])
+        self.assertEqual(r["candidatos"], ["bb.net.br", "d.com.br", "a.com.br", "ccc.com.br"])
+        self.assertEqual(r["tamanho"], ["a.com.br", "d.com.br", "bb.net.br", "ccc.com.br"])
+        self.assertEqual(r["alfabetica"], ["a.com.br", "bb.net.br", "ccc.com.br", "d.com.br"])
+        self.assertEqual(r["alfabetica_desc"], list(reversed(r["alfabetica"])))
+        # muito citado primeiro, depois quantos apontam
+        self.assertEqual(r["links"], ["ccc.com.br", "d.com.br", "bb.net.br", "a.com.br"])
+
+    def test_com_agora_so_filtra_com_a_conferencia_ligada(self):
+        r = self.selecionar("""
+            const ag = { 'a.com.br': 'livre', 'bb.net.br': 'com_dono', 'ccc.com.br': 'caindo' };
+            const ligada = L.selecionar(base, escolha({ agora: 'disponivel', comAgoraDe: (it) => ag[it[L.D]] || '' }));
+            const desligada = L.selecionar(base, escolha({ agora: 'disponivel' }));
+            return { itens: nomes(ligada), candidatos: ligada.candidatos.map((it) => it[L.D]),
+                     porAgora: ligada.contagens.porAgora, desligada: nomes(desligada),
+                     porAgoraDesligada: desligada.contagens.porAgora };""")
+        self.assertEqual(r["itens"], ["ccc.com.br", "a.com.br"])
+        # a lista sem o ".com agora", na ordem: e ela que o filtro manda conferir
+        self.assertEqual(r["candidatos"], ["bb.net.br", "ccc.com.br", "a.com.br", "d.com.br"])
+        self.assertEqual(r["porAgora"], {"livre": 1, "com_dono": 1, "caindo": 1, "": 1})
+        self.assertEqual(r["desligada"], r["candidatos"])
+        self.assertEqual(r["porAgoraDesligada"], {"": 4})
+
+    def test_passa_casados_e_manter(self):
+        r = self.selecionar("""
+            const passa = (it) => it[L.D] !== 'd.com.br';
+            const casados = L.selecionar(base, escolha({ passa, situacao: 'disputado', juntarCasados: true }));
+            const tela = [base[3], base[0]];
+            const mantida = L.selecionar(base, escolha({ manter: tela }));
+            const sem = L.selecionar(base, escolha());
+            return { itens: nomes(casados), casados: casados.casados.map((it) => it[L.D]),
+                     nulo: sem.casados, mantida: nomes(mantida) };""")
+        self.assertEqual(r["itens"], ["bb.net.br", "ccc.com.br"])
+        # os achados antes da situacao: os chips do resumo contam neles
+        self.assertEqual(r["casados"], ["a.com.br", "bb.net.br", "ccc.com.br"])
+        self.assertIsNone(r["nulo"])
+        # quem estava na tela fica onde estava; quem entrou vai para o fim, na ordem pedida
+        self.assertEqual(r["mantida"], ["d.com.br", "a.com.br", "bb.net.br", "ccc.com.br"])
+
+    def test_mesma_entrada_mesma_saida_sem_mexer_na_base(self):
+        r = self.selecionar("""
+            const antes = JSON.stringify(base);
+            const um = nomes(L.selecionar(base, escolha({ ordem: 'alfabetica_desc' })));
+            const dois = nomes(L.selecionar(base, escolha({ ordem: 'alfabetica_desc' })));
+            return [um, dois, JSON.stringify(base) === antes];""")
+        self.assertEqual(r[0], r[1])
+        self.assertTrue(r[2])
+
+    def test_o_motor_nao_le_o_estado_nem_o_dom(self):
+        """Contrato que so o texto prova: selecao.js importa folhas e nao toca a pagina."""
+        texto = _fonte_do_modulo("selecao")
+        self.assertEqual(_imports_da_lista()["selecao"], {"estado", "util"})
+        # o codigo, sem os imports e os comentarios
+        codigo = re.sub(r"^import .*$|//.*$|/\*.*?\*/", "", texto, flags=re.M | re.S)
+        self.assertNotRegex(codigo, r"\bestado\.|\bdocument\b|\bwindow\b|\$\(|localStorage")
+        self.assertNotRegex(re.search(r"^import \{([^}]*)\} from './estado\.js'", texto, re.M).group(1),
+                            r"\bestado\b")
+
+    def test_folhas_fora_do_ciclo_de_imports(self):
+        """estado.js, util.js e o motor nao entram no ciclo dos modulos que desenham: estado.js
+        nao importa nada (os testes dos cartoes, que leem a fase, moram em cartoes.js)."""
+        grafo = _imports_da_lista()
+        self.assertEqual(grafo["estado"], set())
+        self.assertEqual(grafo["util"], {"estado"})
+        self.assertFalse({"estado", "util", "selecao", "seletores"} & _em_ciclo(grafo))
+        # o ciclo que sobra so pode encolher: modulo novo nao entra nele
+        self.assertLessEqual(_em_ciclo(grafo), {
+            "acompanhados", "busca", "cartoes", "conferencia", "endereco", "fase", "filtros",
+            "linha", "painel", "relogio", "resumo", "rodada", "tabela"})
 
 
 class ClienteFalso:
@@ -522,6 +921,19 @@ class TestPool(unittest.TestCase):
         nomes = {c.dominio for c in candidatos}
         self.assertIn("qq.com.br", nomes)
         self.assertEqual(resumo.elegiveis, 1)
+
+    def test_leilao_de_rodada_anterior_entra_no_pool(self):
+        """24/10/2026: a lista de leiloes trazia 15 nomes e o cartao "Em leilao" contava 1,
+        porque os 14 de agosto e setembro nao estao na lista desta rodada (ISAVAIL: status 9)."""
+        from garimpo.adaptadores.registrobr import Rodada
+        rodada = Rodada(liberacao=["desta.com.br"], elegiveis=set(),
+                        em_leilao={"desta.com.br", "macaco.com.br", "vacina.com.br"})
+        candidatos, resumo = pool.montar(rodada, (set(), set()), nota_minima=0)
+        por_nome = {c.dominio: c for c in candidatos}
+        self.assertEqual(set(por_nome), {"desta.com.br", "macaco.com.br", "vacina.com.br"})
+        self.assertTrue(all(c.em_leilao for c in candidatos))
+        self.assertEqual(por_nome["macaco.com.br"].fonte, "leilao_anterior")
+        self.assertEqual(resumo.da_liberacao, 1)   # so os da lista da rodada contam como "da liberacao"
 
 
 class TestLeilaoAnunciado(unittest.TestCase):
@@ -856,6 +1268,96 @@ class TestReaproveitarLeilao(unittest.TestCase):
         self.assertEqual(nova.em_leilao, set())
 
 
+class TestPassosDoPreparar(unittest.TestCase):
+    """
+    O varrer.preparar e uma sequencia de passos nomeados (varrer.PASSOS). A
+    ordem e dado: estas sao as precedencias que, trocadas, ja apagaram
+    leilao ou restauraram leitura velha.
+    """
+
+    def _antes(self, a, b):
+        import varrer
+        nomes = [f.__name__ for f in varrer.PASSOS]
+        self.assertLess(nomes.index(a), nomes.index(b), f"{a} antes de {b}")
+
+    def test_precedencias(self):
+        # a lista de leiloes corrigida antes do pool decidir o em_leilao
+        self._antes("reaproveitar_leilao", "montar_pool")
+        self._antes("montar_pool", "gravar_pool")
+        # o pool por cima do banco, e as leituras por cima do pool
+        self._antes("gravar_pool", "restaurar_instantaneo")
+        # a de casa concorre com a do instantaneo
+        self._antes("restaurar_instantaneo", "restaurar_casa")
+        self._antes("restaurar_casa", "renotar")
+        # o esquecer apaga o que os restaurar repuseram
+        self._antes("restaurar_casa", "esquecer_antes_da_abertura")
+        # e a lista de leiloes, mais nova, corrige tudo o que veio antes
+        self._antes("esquecer_antes_da_abertura", "aplicar_lista_de_leiloes")
+        import varrer
+        self.assertIs(varrer.PASSOS[-1], varrer.aplicar_lista_de_leiloes)
+        self.assertEqual(len(set(varrer.PASSOS)), len(varrer.PASSOS))
+
+    def test_relogio_vem_de_quem_chama(self):
+        """Com `instante`, o preparar nao le o relogio: a fase e a de quem chama."""
+        import shutil
+        import varrer
+        from garimpo.adaptadores.registrobr import Rodada
+        from garimpo.contexto import Contexto
+        from garimpo.dominio.frescor import epoch
+        raiz = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, raiz, ignore_errors=True)
+        ctx = Contexto(raiz=raiz)
+        self.addCleanup(ctx.repo.fechar)
+        inicio, fim = "2026-10-14T15:00:00-03:00", "2026-10-21T15:00:00-03:00"
+        lido = Candidato("lido.com.br", fonte="elegivel", elegivel=True, nota=90,
+                         situacao=Situacao.LIBERACAO_LIVRE, candidatos=0,
+                         verificado_em="2026-10-13T12:00:00-03:00")
+        instantaneo.escrever(instantaneo.exportar(
+            [lido], instantaneo.Metadados(gerado_em="2026-10-13T12:00:00-03:00",
+                                          inicio=inicio, fim=fim)), ctx.instantaneo)
+        rodada = Rodada(liberacao=["lido.com.br"], elegiveis={"lido.com.br"},
+                        em_leilao=set(), inicio=inicio, fim=fim)
+        ctx.baixar_rodada = lambda aviso=None: rodada
+
+        class Vocab:
+            def carregar(self, diga=None):
+                return (set(), set())
+
+            def sinais_ruins(self):
+                return {}
+
+            def pontocom(self):
+                return {}, {}
+        ctx.vocabularios = Vocab()
+        # o relogio de verdade ja passou da abertura; o de quem chama, nao
+        with unittest.mock.patch("builtins.print"):
+            varrer.preparar(ctx, pool.NOTA_MINIMA, pool.TETO_LIBERACAO,
+                            instante=epoch("2026-10-13T20:00:00-03:00"))
+        self.assertIs(ctx.repo.um("lido.com.br").situacao_atual, Situacao.LIBERACAO_LIVRE)
+        self.assertTrue(ctx.repo.meta("importado_em").startswith("2026-10-1"))
+
+
+class TestExportarSiteSemArgumento(unittest.TestCase):
+    """O exportar_site.py tem argparse: --help ajuda, nao monta o site."""
+
+    def test_help_nao_monta(self):
+        import exportar_site
+        with unittest.mock.patch.object(exportar_site, "build_site") as build, \
+             unittest.mock.patch("sys.stdout"), \
+             self.assertRaises(SystemExit) as saida:
+            exportar_site.main(["--help"])
+        self.assertEqual(saida.exception.code, 0)
+        build.assert_not_called()
+
+    def test_sem_argumento_monta_com_um_carimbo(self):
+        import exportar_site
+        with unittest.mock.patch.object(exportar_site, "build_site") as build:
+            exportar_site.main([])
+        ctx, gerado_em = build.call_args.args
+        self.assertIs(ctx, exportar_site.padrao)
+        self.assertRegex(gerado_em, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+
+
 class TestPrepararMantemLeilaoSemLista(unittest.TestCase):
     """
     Ponta a ponta: varrer.preparar() com a lista de leiloes invalida nao
@@ -866,6 +1368,12 @@ class TestPrepararMantemLeilaoSemLista(unittest.TestCase):
     class _VocabFalso:
         def carregar(self, diga=None):
             return (set(), set())
+
+        def sinais_ruins(self):
+            return {}
+
+        def pontocom(self):
+            return {}, {}
 
     def setUp(self):
         import shutil
@@ -905,6 +1413,9 @@ class TestPrepararMantemLeilaoSemLista(unittest.TestCase):
         self.assertTrue(guardado.em_leilao)
         self.assertIs(guardado.situacao_atual, Situacao.COMPETITIVO)
         self.assertEqual(self.ctx.repo.meta("total_em_leilao"), "1")
+        # os nomes da lista oficial tambem ficam (os de rodadas anteriores nao tem linha)
+        self.assertEqual(json.loads(self.ctx.repo.meta("lista_em_leilao")), sorted(json.loads(self.ctx.repo.meta("lista_em_leilao"))))
+        self.assertEqual(len(json.loads(self.ctx.repo.meta("lista_em_leilao"))), 1)
 
 
 class TestAntesDaAbertura(unittest.TestCase):
@@ -920,6 +1431,12 @@ class TestAntesDaAbertura(unittest.TestCase):
     class _VocabFalso:
         def carregar(self, diga=None):
             return (set(), set())
+
+        def sinais_ruins(self):
+            return {}
+
+        def pontocom(self):
+            return {}, {}
 
     def setUp(self):
         import shutil
@@ -973,12 +1490,15 @@ class TestAntesDaAbertura(unittest.TestCase):
             motivo=None)
         with unittest.mock.patch.object(varrer, "padrao", self.ctx), \
              unittest.mock.patch.object(varrer, "Varredura", varredura), \
-             unittest.mock.patch.object(varrer.exportar_site, "main") as exportar, \
+             unittest.mock.patch.object(varrer.exportar_site, "build_site") as exportar, \
              unittest.mock.patch("garimpo.adaptadores.registrobr.consultar") as consultar, \
              unittest.mock.patch("time.time", return_value=epoch(agora_iso)), \
              unittest.mock.patch("sys.argv", ["varrer.py", "--minutos", "1"]), \
              unittest.mock.patch("builtins.print"):
             varrer.main()
+        # o site sai do contexto da varredura, com o carimbo de quem chama
+        exportar.assert_called_once()
+        self.assertIs(exportar.call_args.args[0], self.ctx)
         with open(os.path.join(self.ctx.trabalho, "varredura.json")) as f:
             resumo = json.load(f)
         return varredura, consultar, exportar, resumo
@@ -1167,6 +1687,45 @@ class TestFrescor(unittest.TestCase):
         self.assertEqual(fila[:3], ["quente.com.br", "nunca.com.br", "frio.com.br"])
         self.assertNotIn("fresco.com.br", fila)   # dentro do prazo
         self.assertNotIn("dono.com.br", fila)     # ja saiu da rodada
+
+    def test_pedido_pendente_volta_a_ser_relido(self):
+        """Status 1 (pedido pendente) vira registro ou cai em dias: nao e
+        FIXO como livre e registrado, e entra na fila de releitura."""
+        from garimpo.dominio import frescor
+        from garimpo.dominio.frescor import Classe, classificar, escolher
+        agora = 100 * self.HORA
+        pendente = self._item("pedido.com.br", situacao=Situacao.LIVRE_COM_TICKET,
+                              candidatos=1, verificado_em=agora - 30 * self.HORA)
+        livre = self._item("livre.com.br", situacao=Situacao.LIVRE, nota=40,
+                           verificado_em=agora - 99 * self.HORA)
+        self.assertIs(classificar([pendente, livre])["pedido.com.br"], Classe.FRIO)
+        self.assertIs(classificar([pendente, livre])["livre.com.br"], Classe.FIXO)
+        fila = escolher([pendente, livre], agora, 10,
+                        intervalo=frescor.INTERVALO_HORAS * self.HORA)
+        self.assertEqual(fila, ["pedido.com.br"])
+
+    def test_livre_de_nota_alta_volta_a_ser_relido(self):
+        """cagada.com.br (R13): lido livre em 30/09/2026, ganhou 2 pedidos
+        comuns em 01/10 e 02/10 e o site seguiu dizendo livre. Livre com nota
+        alta vai ao FRIO e e relido, o mais antigo primeiro; o de nota baixa
+        continua FIXO, porque o orcamento nao cobre os 15 mil."""
+        from garimpo.dominio import frescor
+        from garimpo.dominio.frescor import Classe, classificar, escolher
+        agora = 100 * self.HORA
+        corte = frescor.NOTA_RELER_LIVRE
+        velho = self._item("cagada.com.br", situacao=Situacao.LIVRE, nota=corte + 16,
+                           verificado_em=agora - 99 * self.HORA)
+        novo = self._item("outro.com.br", situacao=Situacao.LIVRE, nota=corte,
+                          verificado_em=agora - 10 * self.HORA)
+        baixo = self._item("baixo.com.br", situacao=Situacao.LIVRE, nota=corte - 1,
+                           verificado_em=agora - 500 * self.HORA)
+        classes = classificar([velho, novo, baixo])
+        self.assertIs(classes["cagada.com.br"], Classe.FRIO)
+        self.assertIs(classes["outro.com.br"], Classe.FRIO)
+        self.assertIs(classes["baixo.com.br"], Classe.FIXO)
+        fila = escolher([velho, novo, baixo], agora, 10,
+                        intervalo=frescor.INTERVALO_HORAS * self.HORA)
+        self.assertEqual(fila, ["cagada.com.br", "outro.com.br"])
 
     def test_status5_lido_antes_da_abertura_volta_a_fila(self):
         """
@@ -1697,6 +2256,26 @@ class TestCategorias(unittest.TestCase):
         self.assertIn("esporte", categorias_de("abcdesportos"))
         self.assertIn("construcao", categorias_de("jasolucoesobras"))
 
+    def test_homes_so_engole_no_fim_e_pecas_fora_do_carro(self):
+        """Medido na rodada de 09/09/2026: "homes" no fim e imovel, no
+        comeco e loja; "pecas" e de carro, menos as de toldo, costura e
+        maquina agricola."""
+        from garimpo.dominio.categorias import categorias_de
+        self.assertNotIn("casa", categorias_de("xyzfinehomes"))
+        self.assertIn("casa", categorias_de("homestorexyz"))
+        self.assertIn("casa", categorias_de("homespaxyz"))
+        self.assertIn("casa", categorias_de("xyzhome"))
+        self.assertNotIn("casa", categorias_de("homeschoolxyz"))
+        self.assertNotIn("casa", categorias_de("homeseekerxyz"))
+        self.assertNotIn("automotivo", categorias_de("xyzpecasparatoldo"))
+        self.assertNotIn("automotivo", categorias_de("xyzagropecas"))
+        self.assertNotIn("automotivo", categorias_de("xyzpecasagricolas"))
+        self.assertEqual(categorias_de("xyzpecasamento"), ("eventos",))
+        # o de carro continua carro
+        self.assertIn("automotivo", categorias_de("xyzpecas"))
+        self.assertIn("automotivo", categorias_de("pecasparaveiculosxyz"))
+        self.assertIn("automotivo", categorias_de("xyzautopecas"))
+
     def test_dados_e_digital_so_valem_sozinhos(self):
         """Modificador, nao ramo: com outro ramo no nome, tecnologia sai."""
         from garimpo.dominio.categorias import categorias_de
@@ -1712,6 +2291,55 @@ class TestCategorias(unittest.TestCase):
     def test_nome_sem_ramo(self):
         from garimpo.dominio.categorias import categorias_de
         self.assertEqual(categorias_de("xqmjml"), ())
+
+    def test_extensao_de_profissao_da_o_ramo(self):
+        """O rotulo de um .adv.br raramente diz advogado (fulanodetal.adv.br);
+        a extensao diz. Generica (com, log, tec) nao da ramo nenhum."""
+        from garimpo.dominio.categorias import categorias_de, mascara
+        self.assertEqual(categorias_de("fulanodetal", extensao="adv.br"), ("juridico",))
+        self.assertEqual(categorias_de("fulano", extensao="med.br"), ("saude",))
+        self.assertEqual(categorias_de("beltrano", extensao="imb.br"), ("imoveis",))
+        self.assertEqual(categorias_de("fulano", extensao="fnd.br"), ("saude",))
+        self.assertEqual(categorias_de("fulano", extensao="not.br"), ("juridico",))
+        for generica in ("com.br", "log.br", "tec.br", "app.br", ""):
+            self.assertEqual(categorias_de("fulanodetal", extensao=generica), (), generica)
+        # soma ao ramo do rotulo, e um ramo de verdade tira o "digital"
+        self.assertEqual(categorias_de("imoveisdigital", extensao="adv.br"),
+                         ("imoveis", "juridico"))
+        self.assertEqual(categorias_de("correspondentedigital", extensao="adv.br"),
+                         ("juridico",))
+        self.assertEqual(mascara("x", extensao="adv.br"),
+                         mascara("advocacia"))
+
+    def test_raiz_curta_no_plural(self):
+        from garimpo.dominio.categorias import categorias_de
+        self.assertIn("moda", categorias_de("leinhajoias"))
+        self.assertIn("tecnologia", categorias_de("augustoapps"))
+        self.assertIn("automotivo", categorias_de("brpropneus"))
+        # o plural herda a excecao: obra + s dentro de eletrobras
+        self.assertNotIn("construcao", categorias_de("eletrobras"))
+        # homes e imovel, nao casa
+        self.assertNotIn("casa", categorias_de("brazilluxuryhomes"))
+
+    def test_raizes_medidas_na_rodada_inteira(self):
+        """Cada uma entrou depois de casada contra os 125.453 nomes de
+        09/09/2026; as excecoes sao as palavras que a engoliam ali."""
+        from garimpo.dominio.categorias import categorias_de
+        certos = {
+            "psifulanadetal": "saude", "solucaosuplementos": "saude",
+            "desentupidoralk": "construcao", "trafegocomvendas": "marketing",
+            "elevenpratas": "moda", "fulanabolos": "alimentacao",
+            "fpdedetizadora": "casa", "studioconvitesmais": "eventos",
+        }
+        for rotulo, ramo in certos.items():
+            self.assertIn(ramo, categorias_de(rotulo), rotulo)
+        errados = {
+            "psimportadoss": "saude", "psindustriais": "saude",
+            "lojapepsi": "saude", "sofazendasmg": "casa",
+            "cadeiradetransferencia": "transporte", "ifoodbrasil": "alimentacao",
+        }
+        for rotulo, ramo in errados.items():
+            self.assertNotIn(ramo, categorias_de(rotulo), rotulo)
 
     def test_mascara_e_tabela_andam_juntas(self):
         from garimpo.dominio import categorias
@@ -1806,6 +2434,11 @@ class TestLembretes(unittest.TestCase):
         self.assertTrue(all(len(l.encode("utf-8")) <= 75 for l in linhas))
         # deterministico: mesma entrada, mesmo arquivo (o git nao ve diferenca)
         self.assertEqual(texto, lembretes.ics("casa.com.br", fim))
+        # PRODID com o nome do site; UID e DTSTAMP iguais aos ja importados
+        # (UID novo duplicaria o evento no calendario de quem importou)
+        self.assertIn("PRODID:-//Liberados//leilao//PT", linhas)
+        self.assertIn("UID:leilao-casa.com.br-20260917T180000Z@garimpo-br", linhas)
+        self.assertIn("DTSTAMP:20260917T180000Z", linhas)
 
     def test_pasta_refeita(self):
         import tempfile
@@ -2084,6 +2717,141 @@ class TestHistorias(unittest.TestCase):
 
 
 
+class TestTraducao(unittest.TestCase):
+    """O dicionario do site em ingles e espanhol (garimpo/web/traducao.py) e o
+    tradutor do navegador (site_modelo/traducao.js): as mesmas regras nos dois."""
+
+    TEXTOS = {
+        "Livre agora": "Free now",
+        "Faltam {n} dias": "{n} days left",
+        "A rodada de {mes} abre em": "The {mes} round opens on",
+        "dezembro": "December",
+        "{n} nomes conferidos em {quando}": "{n} names checked on {quando}",
+        "às {hora}": "at {hora}",
+    }
+    CASOS = [
+        ("Livre agora", "Free now"),
+        ("  Livre\n   agora ", "  Free now "),          # pontas preservadas, meio normalizado
+        ("Faltam 3 dias", "3 days left"),
+        ("A rodada de dezembro abre em", "The December round opens on"),
+        ("125.922 nomes conferidos em 07/12/2026", "125,922 names checked on Dec 7, 2026"),
+        ("às 15h30", "at 3:30 pm"),
+        ("às 15h", "at 3 pm"),
+        ("15.459", "15,459"),                               # numero sozinho
+        ("15,459", "15,459"),                               # ja em ingles: nao volta
+        ("99,4%", "99.4%"),                                 # percentual
+        ("1.234%", "1,234%"),
+        ("0,5", "0.5"),
+        ("março de 2027", "March 2027"),
+        ("Esteve em fev/2026; out/2025", "Esteve em Feb 2026; Oct 2025"),
+        ("07/12", "Dec 7"),                                 # data sozinha
+        ("09/12, 15h", "Dec 9, 3 pm"),                      # a data curta da contagem
+        ("07/12/2026, 09:05", "Dec 7, 2026, 9:05 am"),     # toLocaleString do JS
+        ("loja.com.br", "loja.com.br"),                     # o que nao conhece fica
+        ("Coisa nova", "Coisa nova"),
+    ]
+
+    def setUp(self):
+        from garimpo.web import traducao
+        self.traducao = traducao
+        self.dic = traducao.Dicionario("en", self.TEXTOS)
+
+    def test_python(self):
+        for entrada, esperado in self.CASOS:
+            with self.subTest(entrada=entrada):
+                self.assertEqual(self.dic.no(entrada.replace("\\n", "\n")), esperado)
+
+    def test_espanhol_guarda_o_formato_de_numero_e_data(self):
+        dic = self.traducao.Dicionario("es", {"{n} nomes conferidos em {quando}": "{n} nombres verificados el {quando}"})
+        self.assertEqual(dic.no("125.922 nomes conferidos em 07/12/2026"),
+                         "125.922 nombres verificados el 07/12/2026")
+
+    def test_html_pula_codigo_e_traduz_atributos(self):
+        html = ('<p title="Livre agora">Livre agora <code>Livre agora</code></p>'
+                '<script>var x = "Livre agora";</script><span translate="no">Livre agora</span>'
+                '<input placeholder="Faltam 2 dias">')
+        saida = self.traducao.traduzir_html(html, self.dic)
+        self.assertEqual(saida, '<p title="Free now">Free now <code>Livre agora</code></p>'
+                                '<script>var x = "Livre agora";</script><span translate="no">Livre agora</span>'
+                                '<input placeholder="2 days left">')
+
+    def test_js_traduz_igual_ao_python(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "traducao.js"), encoding="utf-8").read()
+        programa = (
+            "globalThis.window = globalThis;"
+            "globalThis.MutationObserver = class { observe() {} };"
+            "globalThis.document = { documentElement: {}, addEventListener() {} };"
+            f"window.TRADUCAO = {{idioma: 'en', textos: {json.dumps(self.TEXTOS)}}};"
+            + js +
+            f";console.log(JSON.stringify({json.dumps([c[0].replace(chr(92) + 'n', chr(10)) for c in self.CASOS])}.map((s) => window.Traducao.no(s))));")
+        saida = subprocess.run([node, "-e", programa], capture_output=True, text=True, check=True).stdout
+        for (entrada, esperado), obtido in zip(self.CASOS, json.loads(saida)):
+            with self.subTest(entrada=entrada):
+                self.assertEqual(obtido, esperado)
+
+    def test_tradutor_do_navegador_nao_reescreve_o_botao_de_idioma(self):
+        """03/12/2026: o link do PT no topo e "/", e o mapa de caminhos leva "/"
+        para "/en/" (a entrada em ingles). Reescrito no navegador, o PT nao
+        saia da pagina. O botao PT · EN · ES fica fora do tradutor de links."""
+        js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "traducao.js"), encoding="utf-8").read()
+        corpo = js[js.index("function link(a)"):]
+        corpo = corpo[:corpo.index("\n  }\n")]
+        self.assertIn("idiomas-topo", corpo)
+        self.assertIn("hreflang", corpo)
+        # e o HTML do build marca todo link do botao com um dos dois
+        from garimpo.web import paginas  # noqa: F401  (o nome da classe mora em paginas.idiomas_do_topo)
+        fonte = open(os.path.join(os.path.dirname(__file__), "garimpo", "web", "paginas.py"), encoding="utf-8").read()
+        self.assertIn('class="idiomas-topo"', fonte)
+
+    def test_dicionarios_cobrem_o_que_o_js_escreve_depois(self):
+        """03/12/2026: o que o JavaScript escreve depois (rotulo do botao de copiar
+        o link, contagem de conferidos, resumo do .com, erros de envio) tem de
+        sair no idioma. Cada caso e o texto final, como o navegador o monta."""
+        from garimpo.web import traducao
+        modelo = os.path.join(os.path.dirname(__file__), "site_modelo")
+        contato = "escreva para contato@liberados.com.br"
+        casos = {
+            "en": [
+                ("Copiar link", "Copy link"),
+                ("Copiar link de: Seção X", "Copy link to: Seção X"),
+                (".com: verificar agora (0 conferidos)", None),
+                ("50 nomes conferidos", "50 names checked"),
+                ("1 nome conferido", "1 name checked"),
+                ("4 com .com livre (a.com, b.com e mais 3)", None),
+                ("12 parecem à venda", "12 look like they're for sale"),
+                (f"Muitos pedidos desta conexão na última hora. Tente mais tarde ou {contato}.",
+                 "Too many requests from this connection in the last hour. Try later or write to contato@liberados.com.br."),
+            ],
+            "es": [
+                ("Copiar link", "Copiar enlace"),
+                ("50 nomes conferidos", "50 nombres verificados"),
+                ("12 parecem à venda", "12 parecen estar en venta"),
+            ],
+        }
+        for idioma, lista in casos.items():
+            dic = traducao.carregar(modelo, idioma)
+            for entrada, esperado in lista:
+                with self.subTest(idioma=idioma, entrada=entrada):
+                    if esperado is None:
+                        # as frases com lista passam pedaco a pedaco (web/pontocom.js)
+                        continue
+                    self.assertEqual(dic.no(entrada), esperado)
+
+    def test_dicionarios_do_site_sao_json_valido_e_padroes_casam_com_os_nomes(self):
+        for idioma in ("en", "es"):
+            caminho = os.path.join(os.path.dirname(__file__), "site_modelo", "idiomas", f"{idioma}.json")
+            textos = json.load(open(caminho, encoding="utf-8"))["textos"]
+            marca = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
+            for chave, valor in textos.items():
+                with self.subTest(idioma=idioma, chave=chave):
+                    self.assertEqual(sorted(marca.findall(chave)), sorted(marca.findall(valor)))
+
+
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -2153,13 +2921,18 @@ class TestPaginas(unittest.TestCase):
         self.assertLess(miolo.index('<h1 class="titulo-inicio">'), miolo.index('<div class="apresentacao">'))
         self.assertEqual(miolo.count('<h1'), 1)
         self.assertIn('id="carimbo"', html)
-        self.assertIn('<script src="/app.js"></script>', html)
+        self.assertIn('<script defer src="/app.js"></script>', html)
         # a pagina inicial e modulo ES: lista/app.js importa os outros
         modulo = paginas.ler_fragmento(self.fragmento(tipo="ferramenta", scripts="disputa.js, lista/app.js"), "")
         html_modulo = paginas.render(modulo, self.LAYOUT, base="https://ex.br")
-        self.assertIn('<script src="/disputa.js"></script><script type="module" src="/lista/app.js"></script>',
+        self.assertIn('<script defer src="/disputa.js"></script><script type="module" src="/lista/app.js"></script>',
                       html_modulo)
         self.assertIn('"@type": "WebSite"', html)
+
+    def test_relogio_diz_1_dia_no_singular(self):
+        """O rotulo depois do numero de dias concorda com ele (visto no ar em 19/10/2026: "1 dias")."""
+        r = _lista_js("return [0, 1, 2, 7].map((n) => L.rotuloDeDias(n));")
+        self.assertEqual(r, [" dias", " dia", " dias", " dias"])
 
     def test_relogio_conta_ate_a_proxima_rodada(self):
         """Contagem regressiva do inicio: datas pela regra, prontas no HTML."""
@@ -2167,7 +2940,9 @@ class TestPaginas(unittest.TestCase):
         rodada = {"inicio": "2026-09-09T15:00:00-03:00", "fim": "2026-09-16T15:00:00-03:00"}
         fechada = {"gerado_em": "2026-09-17T01:00:00+00:00", "rodada": rodada}
         caixa = paginas.relogio_da_pagina(fechada)
-        self.assertIn('data-alvo="2026-10-12T00:00:00-03:00"', caixa)
+        # o marco da lista so passa as 10h: a meia-noite ela ainda nao saiu
+        self.assertIn('data-marco="lista" data-alvo="2026-10-12T10:00:00-03:00"', caixa)
+        self.assertNotIn("T00:00:00", caixa)
         self.assertIn('data-alvo="2026-10-21T15:00:00-03:00"', caixa)
         self.assertIn('<time id="relogio-quando" datetime="2026-10-14T15:00:00-03:00">'
                       "quarta-feira, 14/10/2026, às 15h", caixa)
@@ -2251,6 +3026,8 @@ class TestPaginas(unittest.TestCase):
         paginas_carregadas = paginas.carregar(modelo)
         self.assertTrue(paginas_carregadas)
         for p in paginas_carregadas:
+            if p.idioma != "pt-BR":      # as traducoes tem rodape proprio (TestIdiomas)
+                continue
             with self.subTest(slug=p.slug or "/"):
                 html = paginas.render(p, layout, base="https://ex.br")
                 self.assertIn('<nav class="rodape-nav" aria-label="Rodapé">', html)
@@ -2259,6 +3036,68 @@ class TestPaginas(unittest.TestCase):
         css = open(os.path.join(modelo, "extra.css"), encoding="utf-8").read()
         self.assertIn(".rodape-nav a", css)
         self.assertIn("min-height: 1.5rem", css)   # 24px: alvo de toque minimo
+
+    def test_carimbo_guarda_o_lugar_ate_o_texto_chegar(self):
+        """
+        O cabecalho quebrava em duas linhas so quando o painel.js preenchia o
+        carimbo (CLS 0,12 a 1280px). O texto invisivel do CSS segue o molde
+        do painel.js ("atualizado " + idadeTexto) na forma mais larga, a de
+        minutos com dois digitos: com a de horas ("ha 3 h"), entre ~1.344 e
+        1.365px o cabecalho ainda quebrava quando a idade estava em minutos.
+        Ele fica de altura zero e vale cheio ou vazio, entao a largura do
+        carimbo nao muda quando o texto chega nem quando a idade vira horas.
+        """
+        from garimpo.web import paginas
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        css = open(os.path.join(raiz, "site_modelo", "extra.css"), encoding="utf-8").read()
+        regra = re.search(r'\.carimbo::before \{(.*?)\}', css, re.S).group(1)
+        reserva = re.search(r'content: "([^"]+)";', regra).group(1)
+        for propriedade in ("display: block;", "height: 0;", "overflow: hidden;", "visibility: hidden;"):
+            self.assertIn(propriedade, regra)
+        self.assertNotIn(".carimbo:empty", css)
+        r = _lista_js("""
+            montar([], { gerado_em: '2026-10-15T14:01:00Z' });
+            L.pintarCarimbo();
+            const textos = new Set();
+            for (let s = 0; s < 30 * 86400; s += 30) textos.add('atualizado ' + L.idadeTexto(s));
+            return { carimbo: $('#carimbo').textContent, textos: [...textos] };""")
+        self.assertEqual(r["carimbo"], "atualizado há 59 min")
+        self.assertEqual(reserva, r["carimbo"])
+        self.assertEqual(len(reserva), max(map(len, r["textos"])))
+        self.assertIn('<span id="carimbo" class="carimbo"></span>', paginas.CABECALHO_FERRAMENTA)
+
+    def test_lembrete_da_contagem_guarda_o_lugar(self):
+        """
+        O lembrete da contagem nasce escondido e so aparece com o dados.json:
+        a 1280px as datas e ele ja nao cabiam ao lado dos digitos e desciam de
+        linha, empurrando a pagina (CLS 0,10). Escondido, ele so fica
+        invisivel, e o !important vence o display: none de .escondido.
+        """
+        from garimpo.web import paginas
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        css = open(os.path.join(raiz, "site_modelo", "extra.css"), encoding="utf-8").read()
+        estilo = open(os.path.join(raiz, "web", "style.css"), encoding="utf-8").read()
+        self.assertIn(".escondido { display: none !important; }", estilo)
+        self.assertIn(".relogio-lembrete.escondido { display: inline-grid !important; visibility: hidden; }", css)
+        self.assertIn('id="lembrar-rodada" class="relogio-lembrete escondido"', paginas.relogio_da_pagina(
+            {"gerado_em": "2026-10-15T13:00:00+00:00",
+             "rodada": {"inicio": "2026-10-14T15:00:00-03:00", "fim": "2026-10-21T15:00:00-03:00"}}))
+
+    def test_link_com_busca_nao_desloca_a_pagina(self):
+        """19/10/2026: um link com ?busca= dava CLS de 0,28 no celular. O fim
+        da lista nasce escondido (o pintarTabela o
+        mostra), e o lugar do resumo fica reservado ate ele chegar."""
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(raiz, "site_modelo", "conteudo", "ferramenta.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('class="fim-lista escondido" id="fim-lista"', html)
+        with open(os.path.join(raiz, "site_modelo", "lista", "tabela.js"), encoding="utf-8") as f:
+            tabela = f.read()
+        with open(os.path.join(raiz, "site_modelo", "extra.css"), encoding="utf-8") as f:
+            css = f.read()
+        regra = re.search(r"body\.modo-busca-link #resumo-busca\.escondido \{(.*?)\}", css, re.S).group(1)
+        self.assertIn("display: block !important;", regra)
+        self.assertIn("visibility: hidden;", regra)
 
     def test_inicio_explica_antes_dos_numeros(self):
         """A apresentacao vem antes dos cartoes, e Joias nao nasce visivel em zero."""
@@ -2272,16 +3111,31 @@ class TestPaginas(unittest.TestCase):
 
     def test_cartao_sem_competicao_zerado_some_entre_rodadas(self):
         """Relida a lista inteira, ninguem fica "fechou sem candidato": entre rodadas o cartao zerado some."""
-        js = _fonte_da_lista()
-        trecho = js[js.index("const semComp = document.querySelector"):]
-        trecho = trecho[:trecho.index("const painelCartoes")]
-        # entre rodadas o cartao zerado some; com a rodada aberta, so encurta
-        self.assertIn("contagem.sem_competicao === 0", trecho)
-        self.assertIn("semComp.classList.toggle('escondido', fechada)", trecho)
-        self.assertIn("'Nenhum agora'", trecho)
-        self.assertIn("semComp.classList.remove('escondido')", trecho)
-        # a cadeia de Joias tambem nao pode parar num cartao vazio
-        self.assertIn("contagem.sem_competicao ? 'sem_competicao' : filtroInicial()", js)
+        corpo = """
+            const disputado = ['a.com.br', L.iDisputado, 2, 50, 0, []];
+            const sem = ['b.com.br', L.iSemComp, 0, 50, 0, []];
+            const joia = ['c.com.br', L.iSemComp, 0, 50, 1, []];
+            const ver = (itens, filtro = 'disputados') => {
+              montar(itens);
+              L.estado.filtro = filtro;
+              L.pintarContagens();
+              const c = $('[data-filtro="sem_competicao"]');
+              return [c.classList.contains('escondido'), c.querySelector('.ajuda').textContent, L.estado.filtro];
+            };
+            return entrada.e === 'aberta' ? [ver([disputado]), ver([sem, joia], 'joias'), ver([sem], 'joias')]
+              : [ver([disputado]), ver([sem]), ver([disputado], 'joias')];"""
+        # a mesma rodada, vista aberta (15/10) e entre rodadas (25/10, depois das 48 h de assentar)
+        a = _lista_js(corpo, "aberta")
+        f = _lista_js(corpo, "entre", agora="2026-10-25T12:00:00Z")
+        r = [a[0], f[0], f[1], a[1], a[2], f[2]]
+        # com a rodada aberta o cartao zerado so encurta; entre rodadas some
+        self.assertEqual(r[0][:2], [False, "Nenhum agora"])
+        self.assertTrue(r[1][0])
+        self.assertFalse(r[2][0])                       # com nome, volta
+        # a cadeia de Joias tambem nao para num cartao vazio
+        self.assertEqual(r[3][2], "joias")
+        self.assertEqual(r[4][2], "sem_competicao")
+        self.assertNotIn(r[5][2], ("joias", "sem_competicao"))
 
     def test_estilo_usa_os_tokens_de_fonte_e_raio(self):
         """Uma familia, um monoespacado e tres raios: nada de valor solto."""
@@ -2319,46 +3173,95 @@ class TestPaginas(unittest.TestCase):
     def test_link_de_parametro_nao_gasta_rastreio(self):
         """?d= e ?ramo= tem canonical e nunca sao indexadas: os links por nome levam nofollow."""
         raiz = os.path.dirname(os.path.abspath(__file__))
-        ramos = open(os.path.join(raiz, "garimpo", "web", "ramos.py"), encoding="utf-8").read()
         letras = open(os.path.join(raiz, "garimpo", "web", "letras.py"), encoding="utf-8").read()
-        js = _fonte_da_lista()
         import re
-        for arquivo, texto in (("ramos.py", ramos), ("letras.py", letras)):
+        for arquivo, texto in (("letras.py", letras),):
             for linha in texto.split("\n"):
                 if "quando-volta/?d=" in linha and "<a " in linha:
                     self.assertIn('rel="nofollow"', linha, f"{arquivo}: {linha.strip()[:80]}")
             for linha in texto.split("\n"):
                 if 'href="/?ramo=' in linha:
                     self.assertIn('rel="nofollow"', linha, f"{arquivo}: {linha.strip()[:80]}")
-        # no navegador, todo link montado para a ficha tambem marca nofollow
-        criados = len(re.findall(r"quando-volta/\?d=\$\{encodeURIComponent", js))
-        marcados = len(re.findall(r"rel = 'nofollow'|rel=\"nofollow\"", js))
-        self.assertGreaterEqual(marcados, criados - 1, "link de ficha sem nofollow no app.js")
+        # no navegador, todo link montado para a ficha tambem marca nofollow (contrato do texto, modulo a modulo)
+        pasta = os.path.join(raiz, "site_modelo", "lista")
+        for nome in sorted(n[:-3] for n in os.listdir(pasta) if n.endswith(".js")):
+            js = _fonte_do_modulo(nome)
+            criados = len(re.findall(r"quando-volta/\?d=\$\{encodeURIComponent", js))
+            marcados = len(re.findall(r"rel = 'nofollow'|rel=\"nofollow\"", js))
+            self.assertGreaterEqual(marcados, criados, f"link de ficha sem nofollow em lista/{nome}.js")
 
     def test_toda_ordem_do_seletor_tem_ordenador(self):
         """Opcao de ordem sem ordenador cai calada na relevancia (ex.: A a Z e Z a A)."""
         import re
         raiz = os.path.dirname(os.path.abspath(__file__))
         html = open(os.path.join(raiz, "site_modelo", "conteudo", "ferramenta.html"), encoding="utf-8").read()
-        js = _fonte_da_lista()
         seletor = re.search(r'<select id="ordem">(.*?)</select>', html, re.S).group(1)
         valores = re.findall(r'value="([^"]+)"', seletor)
         self.assertIn("alfabetica_desc", valores)
-        bloco = re.search(r"const ordenadores = \{(.*?)\n  \};", js, re.S).group(1)
+        # tres nomes em que cada ordem da uma sequencia diferente da relevancia:
+        # a opcao sem ordenador cairia nela
+        r = _lista_js("""
+            const linha = (d, c, n, lk) => { const it = [d, L.iSemComp, c, n, 0, [], 0, 0, 0, 0, 0, 0, 0];
+                                             it[L.LK] = lk; return it; };
+            montar([linha('pp.com.br', 2, 90, [0, 0]), linha('zzzzzz.com.br', 5, 70, [3, 0]),
+                    linha('a.com.br', 0, 50, [10, 1])]);
+            L.estado.filtro = 'sem_competicao';
+            const r = {};
+            for (const v of entrada.e) { L.estado.ordem = v; L.aplicar(); r[v] = L.estado.atual.map((it) => it[L.D][0]); }
+            return r;""", valores)
+        self.assertEqual(r, {"nota": list("pza"), "menos_candidatos": list("apz"), "candidatos": list("zpa"),
+                             "tamanho": list("apz"), "links": list("azp"), "alfabetica": list("apz"),
+                             "alfabetica_desc": list("zpa")})
         for v in valores:
-            self.assertRegex(bloco, rf"\b{v}:", v)
+            if v != "nota":
+                self.assertNotEqual(r[v], r["nota"], v)
         from garimpo.web import consultas
         local = open(os.path.join(raiz, "web", "index.html"), encoding="utf-8").read()
         seletor = re.search(r'<select id="ordem">(.*?)</select>', local, re.S).group(1)
         for v in re.findall(r'value="([^"]+)"', seletor):
             self.assertIn(v, consultas.ORDENS, v)
 
+    def test_botao_do_seletor_sem_contagem_e_filtro_valendo_marcado(self):
+        """O botao mostra a opcao sem a contagem do fim (com ela, cinco caixas numa linha cortavam
+        ".com: conferir ag..." e quase todo ramo); `data-botao` encurta mais. Cada filtro diz se
+        corta a lista (`valendo`), e a caixa dele ganha a classe `ativo`; a ordem e os nomes por
+        pagina nao, e "conferir agora" so liga a conferencia."""
+        r = _lista_js("""
+            const op = (t, botao) => ({ textContent: t, dataset: botao ? { botao } : {} });
+            return [
+              L.textoNoBotao(op('Marketing e comunicação (117)')),
+              L.textoNoBotao(op('.com: conferir agora (1.234 conferidos)')),
+              L.textoNoBotao(op('.com: conferir agora (1 conferido)')),
+              L.textoNoBotao(op('.com na web: top 1 milhão (167)')),
+              L.textoNoBotao(op('Ordem: A → Z')),
+              L.textoNoBotao(op('Sem competição (3)', 'Sem competição')),
+              L.textoNoBotao(null),
+            ];""")
+        self.assertEqual(r, ["Marketing e comunicação", ".com: conferir agora", ".com: conferir agora",
+                             ".com na web: top 1 milhão", "Ordem: A → Z", "Sem competição", ""])
+        app = _fonte_do_modulo("app")
+        for i in ("extensao", "categoria", "com", "situacao"):
+            self.assertRegex(app, r"tornarSeletor\(\$\('#%s'\), \{[^}]*valendo: true" % i, i)
+        self.assertIn("valendo: () => estado.comAgora", app)
+        for i in ("ordem", "por-pagina"):
+            self.assertIn("tornarSeletor($('#%s'));" % i, app)
+        seletores = _fonte_do_modulo("seletores")
+        self.assertIn("if (b.valendo) b.caixa.classList.toggle('ativo', Boolean(b.valendo()));", seletores)
+        # o texto inteiro (com a contagem) segue para o leitor de tela
+        self.assertIn("ouvido.className = 'sr-apenas';", seletores)
+        css = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "site_modelo", "extra.css"),
+                   encoding="utf-8").read()
+        self.assertIn(".combo.ativo .combo-botao { border-color: var(--texto); font-weight: 600; }", css)
+        # colunas iguais que caem antes de cortar: no minimo 17rem, no maximo tres
+        self.assertIn("grid-template-columns: repeat(auto-fill, minmax(max(min(100%, 17rem), calc(25% + 1px)), 1fr));", css)
+        self.assertNotIn("#controles .linha:first-child > .combo { flex: 1 1 0;", css)
+
     def test_filtro_com_busca_abre_painel_sem_teclado(self):
         """Um campo de texto no lugar do seletor abriria o teclado do
         celular ao tocar. O gatilho e botao, o painel e dialog, e no celular o
         foco vai para a lista, nao para a busca."""
         import re
-        js = _fonte_da_lista()
+        js = _fonte_do_modulo("seletores")
         corpo = js[js.index("function tornarSeletor"):js.index("function sincronizarSeletores")]
         self.assertIn("setAttribute('aria-haspopup', 'dialog')", corpo)
         self.assertIn("showModal()", corpo)
@@ -2374,8 +3277,9 @@ class TestPaginas(unittest.TestCase):
         `inset: auto 0 0 0` puro, a pagina nao rola com ele aberto, e o
         teclado e resolvido por interactive-widget=resizes-content."""
         raiz = os.path.dirname(os.path.abspath(__file__))
-        js = self._app_js()
-        self.assertNotIn("visualViewport", js)
+        pasta = os.path.join(raiz, "site_modelo", "lista")
+        for nome in sorted(n[:-3] for n in os.listdir(pasta) if n.endswith(".js")):
+            self.assertNotIn("visualViewport", _fonte_do_modulo(nome), nome)
         css = open(os.path.join(raiz, "site_modelo", "extra.css"), encoding="utf-8").read()
         celular = css[css.index("  .combo-painel {\n    inset: auto 0 0 0;"):]
         self.assertNotIn("combo-visivel", css)
@@ -2384,21 +3288,19 @@ class TestPaginas(unittest.TestCase):
         self.assertIn("interactive-widget=resizes-content", layout)
 
     def test_todo_seletor_da_lista_abre_o_mesmo_painel(self):
-        """Um <select> nativo (ordem, marca, situacao, por pagina) abriria,
+        """Um <select> nativo (ordem, .com, situacao, por pagina) abriria,
         no celular, a lista do sistema, com outra cara que a de extensao e
-        ramo. Todo <select> de #controles passa por tornarSeletor."""
+        ramo. Todo <select> da lista (os filtros de #controles e o de nomes
+        por pagina, no #fim-lista) passa por tornarSeletor."""
         import re
         raiz = os.path.dirname(os.path.abspath(__file__))
         html = open(os.path.join(raiz, "site_modelo", "conteudo", "ferramenta.html"), encoding="utf-8").read()
-        controles = html[html.index('<div id="controles">'):html.index('<div class="rolagem">')]
-        ids = re.findall(r'<select id="([^"]+)"', controles)
-        self.assertGreaterEqual(len(ids), 6)
-        js = self._app_js()
+        lista = html[html.index('<div id="controles">'):html.index('id="btn-csv"')]
+        ids = re.findall(r'<select id="([^"]+)"', lista)
+        self.assertEqual(set(ids), {"ordem", "extensao", "categoria", "com-agora", "com", "situacao", "por-pagina"})
+        js = _fonte_do_modulo("app")      # a ligacao mora no app.js, que nao se importa no node
         for i in ids:
             self.assertRegex(js, r"tornarSeletor\(\$\('#%s'\)" % re.escape(i), i)
-
-    def _app_js(self):
-        return _fonte_da_lista()
 
     def test_filtro_de_situacao_so_tem_chaves_conhecidas(self):
         """Toda opcao do seletor de situacao sai de SITUACOES (ou e nao verificado)."""
@@ -2407,50 +3309,87 @@ class TestPaginas(unittest.TestCase):
         html = open(os.path.join(raiz, "site_modelo", "conteudo", "ferramenta.html"), encoding="utf-8").read()
         seletor = re.search(r'<select id="situacao"[^>]*>(.*?)</select>', html, re.S).group(1)
         valores = [v for v in re.findall(r'value="([^"]*)"', seletor) if v]
-        js = self._app_js()
-        bloco = re.search(r"const SITUACOES = \{(.*?)\n\};", js, re.S).group(1)
-        conhecidas = set(re.findall(r":\s*'([a-z_]+)'", bloco)) | {"nao_verificado"}
+        conhecidas = set(_lista_js("return Object.values(L.SITUACOES);")) | {"nao_verificado"}
         self.assertEqual(set(valores), conhecidas)
 
     def test_conferir_nao_reordena_e_filtros_contam(self):
         """A conferencia ao vivo mantem a ordem da tela; aplicar reescreve as contagens."""
-        js = self._app_js()
-        fila = js[js.index("async function processarFila"):]
-        self.assertIn("aplicar({ manterOrdem: true })", fila[:fila.index("\n}\n")])
-        corpo = js[js.index("function aplicar("):js.index("// ------------------------------------------------------------------- tabela")]
-        self.assertIn("pintarContagensDosFiltros(", corpo)
+        r = _lista_js("""
+            const linha = (d, c) => [d, L.iDisputado, c, 50, 0, [], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            const itens = [linha('x.com.br', 5), linha('y.com.br', 3), linha('z.com.br', 1)];
+            montar(itens);
+            const opcao = (value, textContent) => ({ value, textContent, dataset: {}, hidden: false, selected: false });
+            $('#situacao').options = [opcao('disputado', 'Disputado'), opcao('leilao', 'Em leilão')];
+            L.estado.filtro = 'disputados';
+            L.estado.ordem = 'candidatos';
+            L.aplicar();
+            const foto = () => [L.estado.atual.map((it) => it[L.D][0]), $('#situacao').options.map((o) => o.textContent)];
+            const conferir = async (it, situacao, candidatos) => {
+              window.Rdap = { estado: async () => ({ tipo: 'lido', situacao, candidatos }) };
+              L.enfileirar([it], true);
+              while (L.fila.rodando) await new Promise((pronto) => setTimeout(pronto, 0));
+              return foto();
+            };
+            const r = [foto(), await conferir(itens[2], 'LIBERACAO_DISPUTADA', 9), await conferir(itens[1], 'COMPETITIVO', 4)];
+            L.aplicar();
+            return [...r, foto()];""")
+        self.assertEqual(r[0], [list("xyz"), ["Disputado (3)", "Em leilão (0)"]])
+        # z passou a ter mais candidatos que todos e y foi a leilao: a tela nao troca a ordem
+        self.assertEqual(r[1][0], list("xyz"))
+        self.assertEqual(r[2][0], list("xyz"))
+        self.assertEqual(r[2][1], ["Disputado (2)", "Em leilão (1)"])       # as contagens dos filtros acompanham
+        self.assertEqual(r[3][0], list("zxy"))     # so a lista refeita reordena (y fica marcado ate trocar de filtro)
 
     def test_lista_do_link_valida_e_abrevia(self):
         """?lista= so aceita nome .br valido; .com.br vai abreviado e volta inteiro."""
-        import re, shutil, json as _json
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("sem node")
-        js = self._app_js()
-        ler = re.search(r"function lerListaDoLink\(bruto\) \{.*?\n\}", js, re.S).group(0)
-        link = re.search(r"function linkDaLista\(nomes\) \{.*?\n\}", js, re.S).group(0)
-        roteiro = ("const MAXIMO_LISTA = 200; const location = {origin: 'https://ex.br'};"
-                   + ler + link
-                   + "const l = lerListaDoLink('cale, GRUTA,meuteste.ia.br,<script>,xx..br,a.b.com,www.sol,cale');"
-                   + "process.stdout.write(JSON.stringify([[...l], linkDaLista(l)]));")
-        saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout
-        nomes, url = _json.loads(saida)
+        r = _lista_js("""
+            const l = L.lerListaDoLink('cale, GRUTA,meuteste.ia.br,<script>,xx..br,a.b.com,www.sol,cale');
+            montar([]);
+            L.estado.lista = l;
+            L.estado.acompanhados.set('meu.com.br', {});
+            L.gravarAcompanhados();
+            const guardado = [];
+            for (let i = 0; i < localStorage.length; i++) guardado.push(localStorage.getItem(localStorage.key(i)));
+            return [[...l], L.linkDaLista(l), guardado.join(' ')];""")
+        nomes, url, guardado = r
         self.assertEqual(nomes, ["cale.com.br", "gruta.com.br", "meuteste.ia.br", "sol.com.br"])
-        self.assertEqual(url, "https://ex.br/?lista=cale,gruta,meuteste.ia.br,sol")
+        self.assertEqual(url, "https://liberados.com.br/?lista=cale,gruta,meuteste.ia.br,sol")
         # a lista de quem recebe o link nunca vai para o localStorage sozinha
-        gravar = js[js.index("function gravarAcompanhados"):js.index("function garantirLinha")]
-        self.assertNotIn("lista", gravar)
+        self.assertIn("meu.com.br", guardado)
+        self.assertNotIn("cale", guardado)
 
     def test_todo_parametro_do_endereco_e_lido_de_volta(self):
         """O link compartilhado so reproduz a tela se todo filtro gravado no endereco e lido ao abrir."""
-        import re
-        js = self._app_js()
-        grava = js[js.index("function parametrosDaTela"):js.index("function atualizarEndereco")]
-        le = js[js.index("function lerParametros"):js.index("// ----------------------------------------------------------- rodada inteira")]
-        gravados = set(re.findall(r"q\.set\('([a-z]+)'", grava)) | {"lista"}
-        lidos = set(re.findall(r"q\.get\('([a-z]+)'\)", le))
-        self.assertTrue(gravados, "nenhum parametro achado")
-        self.assertLessEqual(gravados, lidos)
+        r = _lista_js("""
+            const tela = { filtro: 'leilao', cartaoEscolhido: true, busca: 'pizza', ordem: 'tamanho',
+                           extensao: 'net.br', categoria: '1', situacao: 'leilao', com: 'cem' };
+            const padrao = { filtro: null, cartaoEscolhido: false, busca: '', ordem: 'nota', extensao: '',
+                             categoria: '', situacao: '', com: '' };
+            const ida = (campos) => {
+              montar([], { categorias: [{ nome: 'loja' }, { nome: 'pet' }] });
+              Object.assign(L.estado, padrao, campos);
+              return L.parametrosDaTela();
+            };
+            const volta = (q) => {
+              Object.assign(L.estado, padrao, { lista: new Set(), filtroPedido: null });
+              location.search = q;
+              for (const [sel, v] of [['#ordem', 'tamanho'], ['#com', 'cem'], ['#situacao', 'leilao'], ['#extensao', '']]) {
+                $(sel).options = [{ value: v }];
+              }
+              L.lerParametros();
+              const e = L.estado;
+              return { filtro: e.filtroPedido, busca: e.busca, ordem: e.ordem, extensao: e.extensao,
+                       categoria: e.categoria, situacao: e.situacao, com: e.com, lista: [...e.lista] };
+            };
+            const q = ida(tela);
+            const ql = ida({ filtro: 'lista', lista: new Set(['cale.com.br', 'sol.ia.br']) });
+            return { q, chaves: [...new URLSearchParams(q).keys()], tela: volta(q), lista: volta(ql) };""")
+        # toda parte da tela que vai ao endereco volta dele igual
+        self.assertEqual(sorted(r["chaves"]), sorted(["filtro", "busca", "ordem", "ext", "ramo", "situacao", "com"]))
+        self.assertEqual(r["tela"], {"filtro": "leilao", "busca": "pizza", "ordem": "tamanho", "extensao": "net.br",
+                                     "categoria": "1", "situacao": "leilao", "com": "cem", "lista": []})
+        self.assertEqual(r["lista"]["filtro"], "lista")
+        self.assertEqual(r["lista"]["lista"], ["cale.com.br", "sol.ia.br"])
 
     # --- busca na rodada inteira
 
@@ -2474,29 +3413,10 @@ class TestPaginas(unittest.TestCase):
                 "termina": lambda r: r.endswith(termo), "contem": lambda r: termo in r}[modo]
         return sorted(r for r in rotulos if casa(norm(r)))
 
-    def _busca_js(self, dominios, textos):
-        """Roda normalizarTermo/modoDaBusca/casaBusca do app.js no node; None sem node."""
-        import shutil, tempfile, json as _json
-        node = shutil.which("node")
-        if not node:
-            return None
-        js = self._app_js()
-        funcoes = "".join(re.search(r"function %s\(.*?\n\}" % f, js, re.S).group(0) + "\n"
-                          for f in ("normalizarTermo", "modoDaBusca", "rotuloDaLinha", "casaBusca"))
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-            _json.dump({"dominios": dominios, "textos": textos}, f)
-            caminho = f.name
-        try:
-            roteiro = ("const D = 0, RN = 13;" + funcoes
-                       + "const e = JSON.parse(require('fs').readFileSync(%s, 'utf8'));" % _json.dumps(caminho)
-                       + "const linhas = e.dominios.map((d) => [d]); const r = {};"
-                       + "for (const t of e.textos) { const q = modoDaBusca(t);"
-                       + "  r[t] = linhas.filter((it) => casaBusca(it, q)).map((it) => it[D].split('.')[0]).sort(); }"
-                       + "process.stdout.write(JSON.stringify(r));")
-            saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout
-        finally:
-            os.unlink(caminho)
-        return _json.loads(saida)
+    @staticmethod
+    def _busca_js(dominios, textos):
+        """modoDaBusca/casaBusca da lista, pelos modulos (com o D e o RN de estado.js)."""
+        return _busca_na_lista(dominios, textos)
 
     def test_busca_casa_so_no_rotulo_sem_acento_e_com_modo(self):
         """Rotulo sem extensao, sem acento/caixa/hifen; pet*, *pet e "pet"."""
@@ -2505,8 +3425,6 @@ class TestPaginas(unittest.TestCase):
                     "pet.floripa.br", "loja.com.br"]
         textos = ["pizza", "dev", "café", "cafe", "CAFÉ", "pet*", "*pet", '"pet"', "“pet”", "pet-shop", "PET"]
         r = self._busca_js(dominios, textos)
-        if r is None:
-            self.skipTest("sem node")
         rotulos = [d.split(".")[0] for d in dominios]
         for t in textos:
             self.assertEqual(r[t], self._busca_py(rotulos, t), t)
@@ -2520,19 +3438,31 @@ class TestPaginas(unittest.TestCase):
 
     def test_busca_baixa_a_rodada_so_no_foco_e_fica_no_topo(self):
         """todos.json so no primeiro foco da busca; o campo sobe para baixo do subtitulo."""
-        js = self._app_js()
-        self.assertEqual(js.count("fetch('todos.json')"), 1)
-        ligar = re.search(r"function ligarEventos\(\) \{.*?\n\}", js, re.S).group(0)
-        foco = ligar[ligar.index("addEventListener('focus'"):]
-        self.assertIn("carregarRodada(", foco[:foco.index("{ once: true }")])
+        # o primeiro foco baixa a rodada, uma vez; o botao Buscar confirma como o Enter
+        r = _lista_js("""
+            window.pedidos = [];
+            window.fetch = (url) => { pedidos.push(String(url)); return new Promise(() => {}); };
+            montar([['pizza.com.br', L.iSemComp, 0, 50, 0, []], ['loja.com.br', L.iDisputado, 2, 40, 0, []]]);
+            L.estado.filtro = 'sem_competicao';
+            L.ligarEventos();
+            const r = { antes: [...pedidos] };
+            clicar('#busca', 'focus');
+            clicar('#busca', 'focus');
+            r.foco = [...pedidos];
+            $('#busca').value = 'pizza';
+            clicar('#botao-buscar');
+            r.buscar = [L.estado.busca, L.estado.modoBusca];
+            return r;""")
+        self.assertEqual(r, {"antes": [], "foco": ["/todos.json"], "buscar": ["pizza", True]})
+        pasta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site_modelo", "lista")
+        self.assertEqual(sum(_fonte_do_modulo(n[:-3]).count("fetch('/todos.json')")
+                             for n in os.listdir(pasta) if n.endswith(".js")), 1)
         raiz = os.path.dirname(os.path.abspath(__file__))
         html = open(os.path.join(raiz, "site_modelo", "conteudo", "ferramenta.html"), encoding="utf-8").read()
         topo = html[html.index('class="busca-topo"'):html.index('id="fase-inicio"')]
         self.assertIn('id="busca"', topo)
         # botao visivel de confirmar, ligado ao mesmo caminho do Enter (29/09/2026)
         self.assertIn('id="botao-buscar"', topo)
-        self.assertIn("$('#botao-buscar').addEventListener('click'", ligar)
-        self.assertIn("confirmarBusca()", ligar)
         # sem linha fixa de atalhos sob a caixa: nome fora da rodada leva a
         # ficha pelo proprio resumo da busca
         self.assertNotIn('href="/quando-volta/"', topo)
@@ -2543,7 +3473,6 @@ class TestPaginas(unittest.TestCase):
 
     def test_modo_busca_recolhe_o_painel_so_por_classe(self):
         """Com 3 letras a lista sobe para baixo da caixa; nada sai do DOM."""
-        js = self._app_js()
         raiz = os.path.dirname(os.path.abspath(__file__))
         html = open(os.path.join(raiz, "site_modelo", "conteudo", "ferramenta.html"), encoding="utf-8").read()
         css = open(os.path.join(raiz, "site_modelo", "extra.css"), encoding="utf-8").read()
@@ -2564,22 +3493,11 @@ class TestPaginas(unittest.TestCase):
         self.assertIn("display: none", regra[:regra.index("}")])
         # a saida do modo esta no modelo, e o CSP segue sem atributo style
         self.assertIn('id="limpar-busca"', html)
-        self.assertIn("$('#limpar-busca').addEventListener('click', limparBusca)", js)
         self.assertNotIn("style=", html)
-        # o modo se decide antes da lista (o cartao de antes volta ao sair) e
-        # so desliga com a caixa vazia: apagar ate 2 letras nao traz o painel
-        aplicar = re.search(r"function aplicar\(.*?\n\}", js, re.S).group(0)
-        self.assertLess(aplicar.index("pintarModoBusca()"), aplicar.index("let base"))
-        modo = re.search(r"function pintarModoBusca\(.*?\n\}", js, re.S).group(0)
-        self.assertIn("!estado.busca.trim()", modo)
-        self.assertIn("estado.antesDaBusca.filtro", modo)
-        self.assertIn("andarRelogio()", modo)
-        # escondido, o relogio nao repinta
-        andar = re.search(r"function andarRelogio\(.*?\n\}", js, re.S).group(0)
-        self.assertIn("modo-busca", andar)
-        # o link com ?busca= ja abre no modo, antes do JSON
-        self.assertLess(js.index("document.body.classList.add('modo-busca', 'modo-busca-link')"),
-                        js.index("\niniciar().catch("))
+        # o link com ?busca= ja abre no modo, antes do JSON (ligacao do app.js, que nao se importa no node)
+        app = _fonte_do_modulo("app")
+        self.assertLess(app.index("document.body.classList.add('modo-busca', 'modo-busca-link')"),
+                        app.index("\niniciar().catch("))
         # a linha ao vivo vazia nao deixa vao no modo, mas segue no ar
         vao = re.search(r"body\.modo-busca #ao-vivo:empty \{([^}]*)\}", css).group(1)
         self.assertIn("min-height: 0", vao)
@@ -2590,33 +3508,36 @@ class TestPaginas(unittest.TestCase):
         self.assertLess(css.rindex("@media (max-width: 40rem)", 0, css.index("body.modo-busca.modo-busca-link #p-subtitulo")),
                         css.index("body.modo-busca.modo-busca-link #p-subtitulo"))
         self.assertNotIn("modo-busca-link", html)
-        import shutil
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("sem node")
-        funcoes = "".join(re.search(r"function %s\(.*?\n\}" % f, js, re.S).group(0) + "\n"
-                          for f in ("normalizarTermo", "modoDaBusca", "buscaPedeModo"))
-        roteiro = ("const MINIMO_BUSCA_RODADA = 3;" + funcoes
-                   + "process.stdout.write(JSON.stringify(['pizza', 'pi', '\"loja\"', 'piz*', ' pi ', 'pizza']"
-                   + ".map((t, i) => buscaPedeModo(t, i === 5 ? 'acompanhados' : null))));")
-        r = json.loads(subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout)
-        self.assertEqual(r, [True, False, True, True, False, False])
-        # entrar, limpar e entrar de novo; o aviso do modo volta a
-        # ser dito na segunda busca, e a classe do link sai com o modo
-        funcoes += re.search(r"function pintarModoBusca\(.*?\n\}", js, re.S).group(0) + "\n"
-        roteiro = ("const MINIMO_BUSCA_RODADA = 3; const classes = new Set(['modo-busca', 'modo-busca-link']);"
-                   "const document = { body: { classList: { toggle: (c, v) => (v ? classes.add(c) : classes.delete(c)),"
-                   " remove: (c) => classes.delete(c) } } }; function andarRelogio() {}"
-                   "const estado = { busca: 'pizza', filtro: 'sem_competicao', cartaoEscolhido: false,"
-                   " modoBusca: false, antesDaBusca: null };" + funcoes
-                   + "const passos = []; const olha = () => passos.push([estado.modoBusca, Boolean(estado.modoBuscaAnunciado),"
-                   " classes.has('modo-busca'), classes.has('modo-busca-link')]);"
-                   "pintarModoBusca(); estado.modoBuscaAnunciado = true; olha();"
-                   "estado.busca = ''; pintarModoBusca(); olha();"
-                   "estado.busca = 'loja'; pintarModoBusca(); olha();"
-                   "process.stdout.write(JSON.stringify(passos));")
-        r = json.loads(subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout)
-        self.assertEqual(r, [[True, True, True, True], [False, False, False, False], [True, False, True, False]])
+        # o modo: so com 3 letras, fora de Acompanhando; desliga so com a caixa vazia e
+        # devolve o cartao de antes (a lista sai dele); entrar, limpar e entrar de novo
+        # diz o aviso de novo, e a classe do link sai com o modo; escondido, o relogio para
+        r = _lista_js("""
+            const pede = ['pizza', 'pi', '"loja"', 'piz*', ' pi ', 'pizza'].map((t, i) => L.buscaPedeModo(t, i === 5 ? 'acompanhados' : null));
+            montar([['pizza.com.br', L.iSemComp, 0, 50, 1, []], ['loja.com.br', L.iSemComp, 0, 40, 0, []]]);
+            $('#relogio').querySelector('x').dataset.alvo = '2026-10-21T18:00:00Z';
+            L.relogio.alvo = $('#relogio').querySelector('x');
+            document.body.classList.add('modo-busca-link');
+            L.estado.filtro = 'joias';
+            L.estado.cartaoEscolhido = true;
+            L.ligarEventos();
+            const passos = [];
+            const olha = () => passos.push([L.estado.modoBusca, Boolean(L.estado.modoBuscaAnunciado),
+              document.body.classList.contains('modo-busca'), document.body.classList.contains('modo-busca-link'),
+              L.estado.filtro, L.relogio.timer !== null]);
+            L.estado.cartaoEscolhido = false;
+            L.estado.busca = 'pizza'; L.pintarModoBusca(); L.estado.modoBuscaAnunciado = true; olha();
+            L.estado.busca = 'pi'; L.pintarModoBusca(); olha();
+            L.estado.filtro = 'sem_competicao'; L.estado.cartaoEscolhido = true;   // um chip dentro da busca
+            clicar('#limpar-busca'); olha();
+            const lista = L.estado.atual.map((it) => it[L.D]);
+            L.estado.busca = 'loja'; L.pintarModoBusca(); olha();
+            return { pede, passos, lista };""")
+        self.assertEqual(r["pede"], [True, False, True, True, False, False])
+        self.assertEqual(r["passos"], [[True, True, True, True, "joias", False],
+                                       [True, True, True, True, "joias", False],
+                                       [False, False, False, False, "joias", True],
+                                       [True, False, True, False, "joias", False]])
+        self.assertEqual(r["lista"], ["pizza.com.br"])
 
     def test_campo_sem_valor_no_layout_e_erro(self):
         from garimpo.web import paginas
@@ -2680,6 +3601,7 @@ class TestPaginas(unittest.TestCase):
         bloco = paginas.json_ld(p, "https://ex.br", dados)
         conjunto = self.do_grafo(bloco, "Dataset")
         self.assertEqual(conjunto["distribution"][0]["contentUrl"], "https://ex.br/dados.json")
+        self.assertEqual(conjunto["license"], paginas.LICENCA_DOS_DADOS)
         self.assertEqual(conjunto["dateModified"], "2026-09-12T19:07:54+00:00")
         self.assertEqual(conjunto["temporalCoverage"],
                          "2026-09-09T15:00:00-03:00/2026-09-16T15:00:00-03:00")
@@ -2719,15 +3641,6 @@ class TestPaginas(unittest.TestCase):
         bloco = paginas.json_ld(p, "https://ex.br")
         self.assertEqual(bloco.count("</script>"), 1)
 
-    def test_llms_full_junta_o_texto(self):
-        from garimpo.web import paginas
-        ps = [paginas.Pagina("", "Raiz", "d1", "<p>app</p>", tipo="ferramenta"),
-              paginas.Pagina("regras-do-br", "Regras", "d2", "<p>São <b id=\"p-total-rodada\">-</b>.</p>")]
-        full = paginas.llms_full_txt(ps, {"total_rodada": 125453}, "https://ex.br")
-        self.assertIn("# Regras", full)
-        self.assertIn("**125.453**", full)
-        self.assertNotIn("app", full.split("---", 1)[1])
-        self.assertIn("https://ex.br/llms-full.txt", paginas.llms_txt(ps, "https://ex.br"))
 
     def test_preencher_numeros(self):
         from garimpo.web import paginas
@@ -2742,55 +3655,71 @@ class TestPaginas(unittest.TestCase):
         self.assertIn('<b id="p-pool">5</b>', html)
         self.assertIn("<td>elegível</td><td><strong>+25</strong></td>", html)
         self.assertIn('id="p-gerado">11/09/2026 20:09<', html)   # em Brasilia
+        # o prazo chega em float do frescor.tabela(): nunca "12.0 horas"
+        for prazo, texto in ((12.0, "12"), (8, "8"), (6.5, "6,5")):
+            dados["frescor"] = {"classes": [{"nome": "quente", "prazo_horas": prazo}]}
+            self.assertIn(f'<span id="p-prazo-quente">{texto}</span>',
+                          paginas.preencher_numeros('<span id="p-prazo-quente">8</span>', dados))
 
-    def test_sitemap_robots_e_llms(self):
-        from garimpo.web import paginas
-        ps = [paginas.Pagina("", "Raiz", "d1", "", tipo="ferramenta"),
-              paginas.Pagina("insights/x", "X", "d2", "", tipo="artigo", data="2026-09-10")]
-        mapa = paginas.sitemap(ps, "https://ex.br")
-        self.assertIn("<loc>https://ex.br/</loc>", mapa)
-        self.assertIn("<loc>https://ex.br/insights/x/</loc><lastmod>2026-09-10</lastmod>", mapa)
-        self.assertIn("Sitemap: https://ex.br/sitemap.xml", paginas.robots_txt("https://ex.br"))
-        llms = paginas.llms_txt(ps, "https://ex.br")
-        self.assertIn("- [Raiz](https://ex.br/): d1", llms)             # a ferramenta: HTML
-        self.assertIn("- [X](https://ex.br/insights/x/index.md): d2", llms)   # texto: o espelho
 
-    def test_lastmod_usa_modificado_e_a_raiz_usa_o_build(self):
-        """Pagina revista depois de `data` nao pode parecer mais velha do que e, e a
-        raiz (sem `data`) usa o dia do instantaneo, em horario de Brasilia."""
-        from garimpo.web import paginas
-        ps = [paginas.Pagina("", "Raiz", "d", "", tipo="ferramenta"),
-              paginas.Pagina("x", "X", "d", "", data="2026-09-11", modificado="2026-09-18")]
-        # sem `dados`: a raiz fica sem lastmod, como antes
-        self.assertNotIn("https://ex.br/</loc><lastmod>", paginas.sitemap(ps, "https://ex.br"))
-        dados = {"gerado_em": "2026-09-18T01:30:00+00:00"}   # 17/09 22h30 em Brasilia
-        mapa = paginas.sitemap(ps, "https://ex.br", dados)
-        self.assertIn("<loc>https://ex.br/</loc><lastmod>2026-09-17</lastmod>", mapa)
-        self.assertIn("<loc>https://ex.br/x/</loc><lastmod>2026-09-18</lastmod>", mapa)
-        self.assertIn("Conferido em 18/09/2026",
-                      paginas.render(ps[1], self.LAYOUT, base="https://ex.br"))
 
-    def test_insights_pega_a_data_mais_recente_dos_artigos(self):
-        """/insights/ nao tem `data` propria (sem ela, nao haveria lastmod no
-        sitemap nem "Conferido em"). O "Conferido em" e o lastmod usam a
-        revisao mais recente (`modificado`);
-        `data` fica com a mais antiga, para o datePublished do JSON-LD nao
-        dizer que o indice nasceu no dia em que um artigo so foi revisto."""
-        from garimpo.web import paginas
-        artigos = [paginas.Pagina("insights/a", "A", "d", "", tipo="artigo", data="2026-09-10"),
-                  paginas.Pagina("insights/b", "B", "d", "", tipo="artigo",
-                                 data="2026-09-05", modificado="2026-09-17"),
-                  paginas.Pagina("insights/c", "C", "d", "", tipo="artigo", data="2026-09-03")]
-        indice = paginas.indice_insights(artigos, "Insights", "d")
-        self.assertEqual(indice.data, "2026-09-03")           # a mais antiga
-        self.assertEqual(indice.modificado, "2026-09-17")     # a mais recente
-        self.assertIn("<lastmod>2026-09-17</lastmod>",
-                      paginas.sitemap([indice], "https://ex.br"))
-        vazio = paginas.indice_insights([], "Insights", "d")
-        self.assertEqual((vazio.data, vazio.modificado), ("", ""))
+    def test_data_da_revisao_logo_abaixo_do_titulo_e_so_ali(self):
+        """Pagina de texto e artigo mostram "Atualizado em" colado ao <h1>,
+        num <time>, e o rodape nao repete a data. A ferramenta e a pagina por
+        ramo (tipo lista) tem a propria data e nao ganham a linha."""
+        from garimpo.web import paginas, markdown
+        revisao = ('<p class="atualizado">Atualizado em <time datetime="2026-10-02">'
+                   "02/10/2026</time></p>")
+        casos = [
+            paginas.Pagina("x", "X", "d", "<p>a</p>", data="2026-09-11",
+                           modificado="2026-10-02"),
+            paginas.Pagina("perguntas", "P", "d", "<p>a</p>", tipo="faq",
+                           data="2026-10-02"),
+            paginas.Pagina("insights/a", "A", "d", "<p>a</p>", tipo="artigo",
+                           etiqueta="Descoberta", data="2026-09-10",
+                           modificado="2026-10-02"),
+        ]
+        for p in casos:
+            with self.subTest(tipo=p.tipo):
+                html = paginas.render(p, self.LAYOUT, base="https://ex.br")
+                self.assertEqual(html.count(revisao), 1)
+                # logo depois do titulo (no artigo, depois da etiqueta)
+                depois = html.split("</h1>", 1)[1]
+                self.assertLess(depois.find(revisao), depois.find("<p>a</p>"))
+                if p.tipo == "artigo":
+                    self.assertLess(depois.find('class="etiqueta"'), depois.find(revisao))
+                    self.assertLess(depois.find(revisao), depois.find("resumo-insight"))
+                self.assertNotIn("Conferido em", html)
+                self.assertEqual(html.count("02/10/2026"), 1)
+                # o rodape nao ganha a linha padrao no lugar da data: ela so
+                # repetiria o "independente" do "Sem vinculo"
+                self.assertNotIn("projeto independente e de código aberto", html)
+                self.assertIn("*Atualizado em 2026-10-02.*",
+                              markdown.markdown_da_pagina(p, None, "https://ex.br"))
+        ferramenta = paginas.Pagina("", "Raiz", "d", "", tipo="ferramenta")
+        ramo = paginas.Pagina("dominios/pet", "Pet", "d", "<p>a</p>", tipo="lista",
+                              data="2026-10-02")
+        sem_data = paginas.Pagina("y", "Y", "d", "<p>a</p>")
+        for p in (ferramenta, ramo, sem_data):
+            with self.subTest(slug=p.slug):
+                self.assertNotIn('class="atualizado"',
+                                 paginas.render(p, self.LAYOUT, base="https://ex.br"))
+        # o ramo segue com a data no rodape
+        self.assertIn('Conferido em <time datetime="2026-10-02">',
+                      paginas.render(ramo, self.LAYOUT, base="https://ex.br"))
+        self.assertIn("*Conferido em 2026-10-02.*",
+                      markdown.markdown_da_pagina(ramo, None, "https://ex.br"))
+        self.assertIn("projeto independente e de código aberto",
+                      paginas.render(sem_data, self.LAYOUT, base="https://ex.br"))
+        css = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "site_modelo", "extra.css"), encoding="utf-8").read()
+        regra = re.search(r"\.prosa \.atualizado \{(.*?)\}", css, re.S).group(1)
+        self.assertIn("var(--letra-mini)", regra)
+        self.assertIn("var(--suave)", regra)
+
 
     def test_html_para_markdown(self):
-        from garimpo.web import paginas
+        from garimpo.web import paginas, markdown
         html = ("<h2>Título</h2><p>Um <strong>forte</strong> e <code>x</code>, ver "
                 '<a href="/regras-do-br/">regras</a>.</p>'
                 "<ul><li>um<ul><li>dentro</li></ul></li><li>dois</li></ul>"
@@ -2800,7 +3729,7 @@ class TestPaginas(unittest.TestCase):
                 '<blockquote class="citacao">frase<cite>Fonte</cite></blockquote>'
                 '<div class="aviso">cuidado</div>'
                 '<span class="sr-apenas">oculto</span><button>botão</button>')
-        md = paginas.html_para_markdown(html, "https://ex.br")
+        md = markdown.html_para_markdown(html, "https://ex.br")
         self.assertIn("## Título", md)
         self.assertIn("Um **forte** e `x`, ver [regras](https://ex.br/regras-do-br/).", md)
         self.assertIn("- um\n\n  - dentro\n\n- dois", md)
@@ -2812,14 +3741,37 @@ class TestPaginas(unittest.TestCase):
         self.assertNotIn("oculto", md)
         self.assertNotIn("botão", md)
 
+    def test_markdown_nao_solta_texto_que_parece_tag(self):
+        """"a partir de &lt;data&gt;" saia como <data> cru no espelho, e quem
+        renderiza o Markdown engole a palavra como tag. Fora de codigo o "<"
+        que abriria tag sai escapado; "2 < 3" e o codigo ficam como estao."""
+        from garimpo.web import paginas, markdown
+        md = markdown.html_para_markdown(
+            "<p>a partir de &lt;data&gt;, 2 &lt; 3, e <code>&lt;nome&gt;</code></p><pre>&lt;x&gt;</pre>",
+            "https://ex.br")
+        self.assertIn("a partir de \\<data>", md)
+        self.assertIn("2 < 3", md)
+        self.assertIn("`<nome>`", md)
+        self.assertIn("```\n<x>\n```", md)
+        # o conteudo de verdade: nenhum espelho com tag solta fora de codigo
+        modelo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site_modelo")
+        for p in paginas.carregar(modelo):
+            if p.tipo in ("ferramenta", "lista"):
+                continue
+            sem_codigo = re.sub(r"```.*?```|`[^`\n]*`", "", markdown.markdown_da_pagina(p, None, "https://ex.br"),
+                                flags=re.S)
+            self.assertEqual(re.findall(r"(?<!\\)<[A-Za-z/][^>\n]{0,30}>", sem_codigo), [], p.slug)
+
     def test_markdown_da_pagina_grava_numeros(self):
-        from garimpo.web import paginas
+        from garimpo.web import paginas, markdown
         p = paginas.Pagina("regras-do-br", "Regras", "Desc.", '<p>São <b id="p-total-rodada">-</b> nomes.</p>',
                            data="2026-09-11")
-        md = paginas.markdown_da_pagina(p, {"total_rodada": 125453}, "https://ex.br")
-        self.assertTrue(md.startswith("# Regras\n\n> Desc.\n\nSão **125.453** nomes."))
+        md = markdown.markdown_da_pagina(p, {"total_rodada": 125453}, "https://ex.br")
+        # a data logo abaixo do titulo: quem corta o arquivo pelo comeco ainda a tem
+        self.assertTrue(md.startswith("# Regras\n\n> Desc.\n\n*Atualizado em 2026-09-11.*"
+                                      "\n\nSão **125.453** nomes."))
         self.assertIn("Fonte: https://ex.br/regras-do-br/", md)
-        self.assertIn("Conferido em 2026-09-11", md)
+        self.assertEqual(md.count("Atualizado em"), 1)
 
     def test_ancorar_da_id_estavel_a_cada_titulo(self):
         from garimpo.web import paginas
@@ -2837,7 +3789,7 @@ class TestPaginas(unittest.TestCase):
         self.assertLessEqual(len(paginas.slug_ancora("palavra " * 30)), 60)
 
     def test_faq_ganha_indice_links_e_url_por_pergunta(self):
-        from garimpo.web import paginas
+        from garimpo.web import paginas, markdown
         corpo = ('<p>Intro.</p>'
                  '<div class="pergunta"><h2 id="custa">Quanto custa?</h2>'
                  '<p class="resposta-curta">Nada.</p></div>'
@@ -2848,12 +3800,12 @@ class TestPaginas(unittest.TestCase):
         self.assertLess(html.index('<nav class="indice"'), html.index('<div class="pergunta">'))
         self.assertIn('<li><a href="#chegar-primeiro-ajuda">Chegar primeiro ajuda?</a></li>', html)
         self.assertIn('<h2 id="custa"><a class="ancora" href="#custa">Quanto custa?</a></h2>', html)
-        self.assertIn('<script src="/compartilhar.js"></script>', html)
+        self.assertIn('<script defer src="/compartilhar.js"></script>', html)
         faq = self.do_grafo(paginas.json_ld(p, "https://ex.br"), "FAQPage")
         self.assertEqual([q["url"] for q in faq["mainEntity"]],
                          ["https://ex.br/perguntas/#custa",
                           "https://ex.br/perguntas/#chegar-primeiro-ajuda"])
-        md = paginas.markdown_da_pagina(p, None, "https://ex.br")
+        md = markdown.markdown_da_pagina(p, None, "https://ex.br")
         self.assertIn("## [Quanto custa?](https://ex.br/perguntas/#custa)", md)
 
     def test_artigo_tem_ancoras_mas_nao_indice(self):
@@ -3418,6 +4370,28 @@ class TestRecontagem(unittest.TestCase):
         self.assertEqual(chamadas, ["dez.com.br"])      # parou no primeiro erro
         self.assertEqual(repo.um("dez.com.br").candidatos, 10)
 
+    def test_leitura_cortada_nao_apaga_contagem_maior(self):
+        """Visto em 20/10/2026: uma releitura so pelo avail (sem RDAP) gravava 10 por cima
+        das recontagens. Dentro da rodada a contagem so cresce."""
+        repo = self._repo()
+        repo.gravar_leitura("dez.com.br", Leitura(Situacao.LIBERACAO_DISPUTADA, 28, "rdap=28", 7,
+                                                  tuple(range(1, 11))))
+        dez = Leitura(Situacao.LIBERACAO_DISPUTADA, 10, "ends-at=x", 7, tuple(range(1, 11)))
+        Varredura(ClienteFalso({"dez.com.br": dez}), repo).executar(["dez.com.br"], pausa=0)
+        lido = repo.um("dez.com.br")
+        self.assertEqual(lido.candidatos, 28)
+        self.assertIn("rdap=28", lido.detalhe)
+        # nao e cortada (so 9 no avail): a leitura nova vale, mesmo menor
+        nove = Leitura(Situacao.LIBERACAO_DISPUTADA, 9, "", 7, tuple(range(1, 10)))
+        Varredura(ClienteFalso({"dez.com.br": nove}), repo).executar(["dez.com.br"], pausa=0)
+        self.assertEqual(repo.um("dez.com.br").candidatos, 9)
+        # situacao diferente: e outra historia, a leitura nova vale
+        repo.gravar_leitura("dez.com.br", Leitura(Situacao.LIBERACAO_DISPUTADA, 28, "rdap=28", 7,
+                                                  tuple(range(1, 11))))
+        leilao = Leitura(Situacao.COMPETITIVO, 10, "", 9, tuple(range(1, 11)))
+        Varredura(ClienteFalso({"dez.com.br": leilao}), repo).executar(["dez.com.br"], pausa=0)
+        self.assertEqual(repo.um("dez.com.br").candidatos, 10)
+
     def test_sem_contador_nada_muda(self):
         repo = self._repo()
         dez = Leitura(Situacao.LIBERACAO_DISPUTADA, 10, "", 7, tuple(range(1, 11)))
@@ -3573,9 +4547,14 @@ class TestExtensoes(unittest.TestCase):
         nomes = ["lima.ia.br", "lima.com.br", "limao.com.br", "ab.app.br"]
         self.assertEqual(sorted(nomes, key=desempate_da_nota),
                          ["lima.com.br", "limao.com.br", "ab.app.br", "lima.ia.br"])
-        raiz = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(raiz, "site_modelo", "lista", "filtros.js")) as f:
-            self.assertIn("desempateDaNota(a[D], b[D])", f.read())
+        # a lista desempata a mesma nota do mesmo jeito
+        r = _lista_js("""
+            montar(entrada.e.map((d) => [d, L.iSemComp, 0, 50, 0, []]));
+            L.estado.filtro = 'sem_competicao';
+            L.estado.ordem = 'nota';
+            L.aplicar();
+            return L.estado.atual.map((it) => it[L.D]);""", nomes)
+        self.assertEqual(r, sorted(nomes, key=desempate_da_nota))
 
 
 # --------------------------------------------------------------------------
@@ -3691,13 +4670,113 @@ class TestGraficos(unittest.TestCase):
         self.assertEqual(graficos.compacto(1500000), "1,5 mi")
 
 
+class TestDadosParaBuscadorEAgente(unittest.TestCase):
+    """O que buscador e agente de IA leem sem rodar JS: JSON-LD, llms.txt e datas."""
+
+    DADOS = {"gerado_em": "2026-10-03T01:49:05+00:00", "total_rodada": 125453,
+             "total_elegiveis": 160,
+             "rodada": {"inicio": "2026-09-09T15:00:00-03:00", "fim": "2026-09-16T15:00:00-03:00"},
+             "previa": {"alvo": "2026-10", "publicado_em": "2026-10-02",
+                        "nomes": ["a.com.br", "b.com.br", "c.com.br"]}}
+    TABELA = ('<table><tbody>'
+              '<tr><td><a href="/dados.json">dados.json</a></td><td>A lista (formato em '
+              '<a href="/api-registrobr/">Para devs</a>)</td><td>sempre</td></tr>'
+              '<tr><td><a href="/dados/historico/rodadas.json">rodadas.json</a></td>'
+              '<td>Tamanho de cada lista</td><td>mensal</td></tr></tbody></table>')
+    LAYOUT = ("{{titulo}}{{descricao}}{{canonical}}{{nome}}{{nav}}{{classe_main}}"
+              "{{cabecalho_extra}}{{regua}}{{miolo}}{{jsonld}}{{og_tipo}}{{og_extra}}"
+              "{{imagem}}{{scripts}}{{robots}}{{alternativo}}{{rodape}}")
+
+    @staticmethod
+    def grafo(bloco):
+        return json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>',
+                                    bloco, re.S).group(1))["@graph"]
+
+    def do_tipo(self, bloco, tipo):
+        achados = [n for n in self.grafo(bloco) if n["@type"] == tipo]
+        self.assertTrue(achados, f"sem {tipo} no @graph")
+        return achados[0]
+
+    def test_faq_e_glossario_tem_editor_datas_e_organizacao(self):
+        from garimpo.web import paginas
+        corpo = '<div class="pergunta"><h2>Posso?</h2><p class="resposta-curta">Não.</p></div>'
+        p = paginas.Pagina("perguntas", "P", "Desc.", corpo, tipo="faq",
+                           data="2026-09-11", modificado="2026-10-02")
+        bloco = paginas.json_ld(p, "https://ex.br")
+        faq = self.do_tipo(bloco, "FAQPage")
+        self.assertEqual((faq["name"], faq["description"]), ("P", "Desc."))
+        self.assertEqual(faq["publisher"], {"@id": "https://ex.br/#org"})
+        self.assertEqual((faq["datePublished"], faq["dateModified"]), ("2026-09-11", "2026-10-02"))
+        self.do_tipo(bloco, "Organization")       # o @id do publisher resolve no mesmo grafo
+        g = paginas.Pagina("glossario", "G", "Desc.", '<dl><dt id="t">T</dt><dd>D.</dd></dl>',
+                           tipo="glossario", data="2026-09-13")
+        termos = self.do_tipo(paginas.json_ld(g, "https://ex.br"), "DefinedTermSet")
+        self.assertEqual(termos["dateModified"], "2026-09-13")
+        self.assertEqual(termos["publisher"], {"@id": "https://ex.br/#org"})
+        # sem data, nenhuma data inventada
+        sem = paginas.Pagina("perguntas", "P", "D", corpo, tipo="faq")
+        self.assertNotIn("dateModified", self.do_tipo(paginas.json_ld(sem, "https://ex.br"), "FAQPage"))
+
+    def test_organizacao_tem_logo_e_perfil(self):
+        from garimpo.web import paginas
+        p = paginas.Pagina("", "Raiz", "d", "", tipo="ferramenta")
+        bloco = paginas.json_ld(p, "https://ex.br")
+        org = self.do_tipo(bloco, "Organization")
+        self.assertEqual(org["logo"]["url"], "https://ex.br/apple-touch-icon.png")
+        self.assertIn(paginas.CODIGO_URL, org["sameAs"])
+        self.assertEqual(self.do_tipo(bloco, "WebSite")["alternateName"], "ex.br")
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        self.assertTrue(os.path.exists(os.path.join(raiz, "site_modelo", paginas.LOGO)))
+
+    def test_autor_do_artigo(self):
+        """Com autor.json, uma pessoa com nome e pagina; sem ele, a organizacao."""
+        from garimpo.web import paginas
+        p = paginas.Pagina("insights/x", "X", "d", "", tipo="artigo", secao="insights",
+                           data="2026-09-10")
+        autor = self.do_tipo(paginas.json_ld(p, "https://ex.br"), "Article")["author"]
+        if paginas.AUTOR:
+            self.assertEqual(autor["@type"], "Person")
+            self.assertEqual(autor["name"], paginas.AUTOR)
+        else:
+            self.assertEqual(autor, {"@id": "https://ex.br/#org"})
+
+    def test_dataset_da_serie_le_a_tabela_de_downloads(self):
+        from garimpo.web import paginas
+        p = paginas.Pagina("dados", "Dados", "d", self.TABELA, data="2026-09-13",
+                           modificado="2026-10-02")
+        conjunto = self.do_tipo(paginas.json_ld(p, "https://ex.br"), "Dataset")
+        # so a serie historica: o dados.json e o Dataset da pagina inicial
+        self.assertEqual([d["contentUrl"] for d in conjunto["distribution"]],
+                         ["https://ex.br/dados/historico/rodadas.json"])
+        self.assertEqual(conjunto["license"], paginas.LICENCA_DOS_DADOS)
+        self.assertEqual(conjunto["distribution"][0]["name"], "rodadas.json")
+        self.assertEqual(conjunto["distribution"][0]["description"], "Tamanho de cada lista")
+        self.assertEqual(conjunto["dateModified"], "2026-10-02")
+
+    def test_rodape_grava_a_data_em_time(self):
+        from garimpo.web import paginas
+        p = paginas.Pagina("", "Raiz", "d", "", tipo="ferramenta")
+        html = paginas.render(p, self.LAYOUT, self.DADOS, "https://ex.br")
+        # o painel.js troca so o texto; sem JS a data ja esta la
+        self.assertIn('<time id="rodape-gerado" datetime="2026-10-03T01:49:05+00:00">'
+                      "02/10/2026 22:49</time>", html)
+
+
+
+    def test_espelho_da_lista_leva_o_dia_do_instantaneo(self):
+        from garimpo.web import paginas, markdown
+        p = paginas.Pagina("dominios/pet", "Pet", "Desc.", "<p>x</p>", tipo="lista")
+        md = markdown.markdown_da_pagina(p, self.DADOS, "https://ex.br")
+        self.assertIn("> Desc.\n\n*Instantâneo de 2026-10-02.*", md)
+
+
 class TestPaginaComGraficoEImagem(unittest.TestCase):
     def test_markdown_ignora_svg_e_mantem_tabela(self):
-        from garimpo.web import paginas
+        from garimpo.web import paginas, markdown
         fig = graficos.figura(graficos.colunas([("a", 1, "g-s1", "a: 1")], "t"), "Legenda.", "fonte",
                               graficos.tabela(["x", "y"], [["a", 1]]),
                               [("g-s1", "5 semanas"), ("g-s0", "4 semanas")])
-        md = paginas.html_para_markdown("<p>Antes.</p>" + fig)
+        md = markdown.html_para_markdown("<p>Antes.</p>" + fig)
         self.assertIn("5 semanas · 4 semanas", md, "itens da chave de cores colados")
         self.assertNotIn("<path", md)
         self.assertNotIn("a: 1", md, "texto de dica do SVG vazou para o Markdown")
@@ -3713,6 +4792,38 @@ class TestPaginaComGraficoEImagem(unittest.TestCase):
         html = paginas.render(p, layout, {}, "https://ex.br")
         self.assertIn("https://ex.br/og/x.png", html)
         self.assertNotIn("https://ex.br/og.png", html)
+
+    def test_previa_do_leilao_vira_item_list_com_imagem(self):
+        import json
+        from garimpo.web import paginas
+        texto = ("<!--\ntitulo: T\ndescricao: D\ntipo: pagina\nimagem: og/p.png\n-->\n"
+                 '<h2 id="como">Como</h2><ul><li><code>fora.com.br</code></li></ul>'
+                 '<h2 id="lista">Lista</h2>\n<ul class="lista-colunas">\n'
+                 "  <li><code>a.com.br</code></li>\n  <li><code>b.com.br</code></li>\n</ul>"
+                 "<p><code>.org.br</code></p>")
+        p = paginas.ler_fragmento(texto, "previa-do-leilao")
+        self.assertEqual(paginas.nomes_da_previa(p.corpo), ["a.com.br", "b.com.br"])
+        ld = paginas.json_ld(p, "https://ex.br")
+        grafo = json.loads(ld.split(">", 1)[1].rsplit("</script>", 1)[0].replace("<\\/", "</"))["@graph"]
+        pagina = grafo[0]
+        self.assertEqual(pagina["image"], "https://ex.br/og/p.png")
+        lista = pagina["mainEntity"]
+        self.assertEqual(lista["@type"], "ItemList")
+        self.assertEqual(lista["numberOfItems"], 2)
+        self.assertEqual(lista["itemListElement"][1]["url"], "https://ex.br/quando-volta/?d=b.com.br")
+        # outra pagina do mesmo tipo nao ganha a lista
+        outra = paginas.ler_fragmento(texto, "regras-do-br")
+        self.assertNotIn("ItemList", paginas.json_ld(outra, "https://ex.br"))
+
+    def test_nomes_da_previa_em_tabela(self):
+        from garimpo.web import paginas
+        corpo = ('<h2 id="lista">Lista</h2>\n<table class="tabela-doc previa">\n<thead>\n'
+                 '<tr><th>Domínio</th><th class="num">Pedidos</th></tr>\n</thead>\n<tbody>\n'
+                 '<tr><td><a href="/quando-volta/?d=b.com.br">b.com.br</a><br>'
+                 '<span class="previa-apoio">nota 70</span></td><td class="num">3</td></tr>\n'
+                 '<tr><td><a href="/quando-volta/?d=a.com.br">a.com.br</a></td><td class="num">2+</td></tr>\n'
+                 '</tbody>\n</table>\n<p class="nota"><a href="/como-selecionamos/">nota</a></p>')
+        self.assertEqual(paginas.nomes_da_previa(corpo), ["b.com.br", "a.com.br"])
 
 
 class TestPaginaDados(unittest.TestCase):
@@ -3741,15 +4852,20 @@ class TestPaginaDados(unittest.TestCase):
         self.assertIn("<td>10+</td><td class=\"num\">2</td>", fig)
         self.assertEqual(graficos.figura_candidatos({"status": ["LIVRE"], "itens": []}), "")
 
-    def test_numeros_vivos_e_ranking_sem_marca(self):
+    def test_numeros_vivos_e_ranking_com_aviso_de_marca(self):
         from garimpo.web import paginas
+        # article, nao div: a figura tem um <div> dentro, e _por_id troca ate o primeiro
+        # fechamento da mesma tag
         molde = ('<strong id="p-disputados">-</strong><span id="p-verificados">-</span>'
-                 '<div id="p-fig-candidatos"><p>espera</p></div><ol id="p-mais-disputados"><li>x</li></ol>')
+                 '<article id="p-fig-candidatos"><p>espera</p></article><ol id="p-mais-disputados"><li>x</li></ol>')
         html = paginas.preencher_numeros(molde, self.DADOS)
         self.assertIn('<strong id="p-disputados">4</strong>', html)
         self.assertIn('<span id="p-verificados">6</span>', html)
         self.assertIn("<figure", html)
-        self.assertNotIn("marca.com.br", html)
+        # o build preenche duas vezes (corpo e layout): a segunda passada nao duplica nada
+        self.assertEqual(paginas.preencher_numeros(html, self.DADOS), html)
+        # o ranking so conta pedidos: marca entra, com o aviso ao lado
+        self.assertIn("marca.com.br</code>: 40 pedidos · possível marca de terceiro", html)
         self.assertLess(html.index("c.com.br"), html.index("b.com.br"))
 
     DISPUTAS = {"rodadas": {"2026-09-09": {
@@ -3778,14 +4894,13 @@ class TestPaginaDados(unittest.TestCase):
         self.assertIn(">2</strong> foram a leilão", html)
         self.assertIn(">3</strong> travaram", html)
         self.assertIn("abre em 14/10/2026", html)
-        # ranking: do mais pedido, sem marca, e sem nome que o instantaneo nao confere
+        # ranking: todo nome, do mais pedido; o que parece marca leva o aviso
+        self.assertLess(html.index("fora.com.br</code>: 50 pedidos (travou, volta em outubro)</li>"),
+                        html.index("marca.com.br</code>: 40 pedidos (foi a leilão) · possível marca de terceiro"))
         self.assertLess(html.index("c.com.br</code>: 12 pedidos (travou, volta em outubro)"),
                         html.index("b.com.br</code>: 3 pedidos (foi a leilão)"))
-        self.assertNotIn("marca.com.br</code>", html)
-        self.assertNotIn("fora.com.br</code>", html)
-        # marca.com.br (40) e fora.com.br (50) passam do ultimo da lista (b, 3)
-        self.assertIn("fora os que parecem marca", html)
-        self.assertIn("2 nomes com mais pedidos que o último", html)
+        self.assertIn("Os domínios .br mais pedidos em setembro de 2026</h3>", html)
+        self.assertNotIn("parecem marca", html)
         self.assertIn("<figure", html)
 
     def test_rodada_aberta_fica_com_o_bloco_vivo(self):
@@ -3810,9 +4925,8 @@ class TestPaginaDados(unittest.TestCase):
         self.assertNotIn("se atualizam", html)
 
     def test_ranking_reavalia_marca_mesmo_com_risco_gravado_desatualizado(self):
-        """S18: a varredura que
-        gravou o instantaneo e anterior a lista fixa de hoje, e o h3 promete
-        "fora os que parecem marca" sem depender de uma nova varredura."""
+        """S18: a varredura que gravou o instantaneo e anterior a lista fixa de
+        hoje, e o aviso de marca nao espera uma nova varredura."""
         from garimpo.web import paginas
         dados = dict(self.DADOS, itens=self.DADOS["itens"] + [
             ["brasiltelecom.com.br", 1, 35, 90, 0, [], 0, 0, 0, 0, 0, 0, 0]])  # marca[0]="OK", gravado antes do fix
@@ -3824,9 +4938,8 @@ class TestPaginaDados(unittest.TestCase):
             dict(dados, gerado_em="2026-09-18T01:00:00+00:00",
                 rodada={"inicio": "2026-09-09T15:00:00-03:00", "fim": "2026-09-16T15:00:00-03:00"}),
             disputas)
-        self.assertNotIn("brasiltelecom.com.br</code>", html)
-        # brasiltelecom (35) some da lista; o "ficaram de fora" sobe em 1
-        self.assertIn("3 nomes com mais pedidos que o último", html)
+        self.assertIn("brasiltelecom.com.br</code>: 35 pedidos (travou, volta em outubro)"
+                      " · possível marca de terceiro", html)
 
     def test_json_ld_da_pagina_dados_tem_dataset(self):
         from garimpo.web import paginas
@@ -3849,6 +4962,7 @@ class TestCalendario(unittest.TestCase):
         self.assertEqual(c.abertura(2025, 1).day, 8)
         abre = c.abertura(2026, 10)
         self.assertEqual(c.saida_da_lista(abre).isoformat(), "2026-10-12")
+        self.assertEqual(c.hora_da_lista(abre).isoformat(), "2026-10-12T10:00:00-03:00")
         self.assertEqual(c.fechamento(abre).isoformat(), "2026-10-21T15:00:00-03:00")
 
     def test_proxima_abertura_e_estrita(self):
@@ -3882,9 +4996,70 @@ class TestCalendario(unittest.TestCase):
         self.assertIn("2026-10-14", cal["aberturas"])
         self.assertEqual(cal["meses_ate_a_lista"], 5)
         self.assertEqual(cal["dias_lista_antes"], 2)
+        self.assertEqual(cal["hora_lista"], 10)
         self.assertEqual([d.date().isoformat() for d in paginas.rodadas_para_lembrete(dados, 2)],
                          ["2026-10-14", "2026-11-11"])
         self.assertEqual(paginas.proxima_rodada("2026-09-09T15:00:00-03:00"), "14/10/2026")
+
+
+class TestCopiasComplementares(unittest.TestCase):
+    """Listas de fora do arquivo: so preenchem mes sem copia, e a data sem cabecalho e marcada."""
+
+    CABECALHO = ("# Processo de liberação no período de 2020-03-11T15:00:00-03:00 a "
+                 "2020-03-18T15:00:00-03:00\n# Arquivo gerado em 2020-03-09T10:00:05-03:00\n")
+
+    def test_sem_cabecalho_usa_a_regra_e_limpa_as_linhas(self):
+        texto = "a.com.br\r\n12 captures\r\n12 Nov 2018 - 31 Jul 2021\r\ndominio\r\nb.com.br\r\na.com.br\r\n"
+        c = historico.ler_sem_cabecalho(texto, 2018, 2)
+        self.assertEqual(c.nomes, ("a.com.br", "b.com.br"))
+        self.assertEqual(c.inicio, _date(2018, 2, 14))
+        self.assertEqual(c.fim, _date(2018, 2, 21))
+        self.assertTrue(c.completa)
+        self.assertTrue(c.data_pela_regra)
+
+    def test_periodo_citado_vale_mais_que_a_regra(self):
+        citados = historico.periodos_citados(
+            "# Processo de liberação no período de 2019-11-14T15:00:00-02:00 a 2019-11-21T15:00:00-02:00")
+        c = historico.ler_sem_cabecalho("a.com.br\n", 2019, 11, citados)
+        self.assertEqual(c.inicio, _date(2019, 11, 14))
+        self.assertFalse(c.data_pela_regra)
+
+    def test_com_cabecalho_fica_o_cabecalho(self):
+        c = historico.ler_sem_cabecalho(self.CABECALHO + "a.com.br\n# Fim do arquivo\n", 2020, 3)
+        self.assertEqual(c.inicio, _date(2020, 3, 11))
+        self.assertTrue(c.completa)
+        self.assertFalse(c.data_pela_regra)
+
+    def test_so_preenche_mes_sem_copia(self):
+        do_arquivo = historico.agrupar_por_rodada(
+            [historico.ler_lista(self.CABECALHO + "a.com.br\n# Fim do arquivo\n")])
+        # mesmo mes com data um dia antes (regra) e geracao vazia: nao entra
+        mesmo_mes = historico.Copia(_date(2020, 3, 10), _date(2020, 3, 17), "", ("x.com.br",), True, True)
+        outro_mes = historico.ler_sem_cabecalho("b.com.br\n", 2020, 4)
+        serie = historico.completar(do_arquivo, [mesmo_mes, outro_mes])
+        self.assertEqual(list(serie), [_date(2020, 3, 11), _date(2020, 4, 8)])
+        self.assertEqual(serie[_date(2020, 3, 11)].nomes, frozenset({"a.com.br"}))
+        self.assertFalse(serie[_date(2020, 3, 11)].complementar)
+        self.assertTrue(serie[_date(2020, 4, 8)].complementar)
+        self.assertTrue(serie[_date(2020, 4, 8)].data_pela_regra)
+
+
+class TestElegiveisReconstruidos(unittest.TestCase):
+    """Mes sem copia da lista de elegiveis: quatro listas seguidas, fora restrita."""
+
+    def test_quatro_listas_seguidas(self):
+        R = historico.Rodada
+        meses = [_date(2023, m, 10) for m in (2, 3, 4, 5, 6)]
+        base = {"a.com.br", "x.org.br"}
+        nomes = [base | {"b.com.br"}, base | {"b.com.br"}, base, base | {"c.com.br"}, {"a.com.br"}]
+        lib = {d: R(d, None, "", frozenset(n)) for d, n in zip(meses, nomes)}
+        oficial = {meses[4]: R(meses[4], None, "", frozenset({"a.com.br"}))}
+        rec = historico.elegiveis_reconstruidos(lib, oficial, _date(2019, 7, 1))
+        # mai: a e x nas quatro (x e .org.br, nao vai a leilao); jun tem copia
+        self.assertEqual(list(rec), [meses[3]])
+        self.assertEqual(rec[meses[3]].nomes, frozenset({"a.com.br"}))
+        self.assertTrue(rec[meses[3]].complementar)
+        self.assertEqual(historico.elegiveis_reconstruidos(lib, oficial, _date(2024, 1, 1)), {})
 
 
 class TestPassagens(unittest.TestCase):
@@ -3910,6 +5085,16 @@ class TestPassagens(unittest.TestCase):
                                capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual([int(x) for x in saida], [passagens.fnv1a32(n) for n in nomes])
 
+        # a fatia (nome do arquivo) e o numero de fatias tambem batem com o Python,
+        # e o ficha.js nao repete o literal: um unico FATIAS
+        self.assertEqual(int(re.search(r"  const FATIAS = (\d+);", js).group(1)), passagens.FATIAS)
+        self.assertNotRegex(js, r"%\s*256\b")
+        fatia_js = re.search(r"  const FATIAS = \d+;", js).group(0) + "\n" + \
+            re.search(r"function fatiaDe\(nome, total\) \{.*?\n  \}", js, re.S).group(0)
+        saida = subprocess.run([node, "-e", funcao + ";" + fatia_js + f"; for (const n of {json.dumps(nomes)}) process.stdout.write(fatiaDe(n) + ' ')"],
+                               capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(saida, [passagens.fatia(n) for n in nomes])
+
     def test_montar_so_quem_passou_duas_vezes(self):
         from garimpo.dominio import passagens
         rod = {
@@ -3933,63 +5118,199 @@ class TestPassagens(unittest.TestCase):
         # sem copia da lista de elegiveis, "nao era" e "nao sabemos" se separam aqui
         self.assertEqual(passagens.com_elegiveis(datas, ele), [2])
 
-    def test_ficha_le_o_rdap_depois_do_fechamento(self):
-        """Nome travado e leilao com a rodada fechada nao sao 'registrado'."""
+    def test_falar_com_o_dono_leva_ao_whois_e_nao_le_contato(self):
+        """O RDAP publico corta o e-mail do contato no @ (medido em 12/10/2026,
+        fora do limite de consultas): o inteiro so aparece no whois do
+        Registro.br (de pessoa fisica o e-mail aparece em texto claro, visto em
+        02/12/2026, issue #126). O painel leva a pessoa ate o whois e deixa a
+        mensagem pronta; a ficha nao le contato nenhum."""
         import shutil
         node = shutil.which("node")
         if not node:
             self.skipTest("sem node")
         js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"), encoding="utf-8").read()
-        funcao = re.search(r"function classificar\(res, exibe\) \{.*?\n  \}", js, re.S).group(0)
-        vazio = {"objectClassName": "domain", "handle": "exemplo.com.br", "ldhName": "exemplo.com.br"}
-        leilao = {"objectClassName": "domain", "status": ["pending create"],
-                  "publicIds": [{"type": "ticket", "identifier": "1"}, {"type": "ticket", "identifier": "2"}]}
-        casos = [
-            {"status": 200, "recurso": "release-process-waiting", "json": vazio},
-            {"status": 200, "recurso": "competitive-release-process-closed;date=2026-09-16T18:00:00Z", "json": leilao},
-            {"status": 200, "recurso": "competitive-release-process-running;date=2026-09-16T18:00:00Z", "json": leilao},
-            {"status": 200, "recurso": "release-process-running;date=2026-09-16T18:00:00Z", "json": leilao},
-            {"status": 200, "recurso": "release-process-closed;date=2026-09-16T18:00:00Z", "json": leilao},
-        ]
-        saida = subprocess.run([node, "-e", "const foraDaRegra = () => false;" + funcao
-                                + f"; for (const c of {json.dumps(casos)}) console.log(JSON.stringify(classificar(c, '')))"],
-                               capture_output=True, text=True, check=True).stdout.splitlines()
-        r = [json.loads(l) for l in saida]
-        self.assertEqual(r[0]["tipo"], "travado")
-        self.assertEqual((r[1]["tipo"], r[1]["tickets"], r[1]["fim"]), ("leilao", 2, "2026-09-16T18:00:00.000Z"))
-        self.assertEqual(r[2]["tipo"], "leilao")
-        self.assertEqual(r[3]["tipo"], "rodada")
-        # rodada normal fechada nao foi vista: nao vira "rodada aberta"
-        self.assertEqual(r[4]["tipo"], "pendente")
+        funcoes = (re.search(r"function textoAoDono\(nome\) \{.*?\n  \}", js, re.S).group(0)
+                   + re.search(r"function mensagemAoDono\(nome\) \{.*?\n  \}", js, re.S).group(0))
+        r = json.loads(subprocess.run([node, "-e", funcoes + "; console.log(JSON.stringify([mensagemAoDono('exemplo.com.br'), textoAoDono('exemplo.com.br')]))"],
+                                      capture_output=True, text=True, check=True).stdout)
+        # sem destinatario: quem escreve cola o e-mail que viu no whois
+        self.assertTrue(r[0].startswith("mailto:?subject=Interesse%20no%20dom"), r[0])
+        self.assertNotIn("\n", r[0])
+        self.assertIn("exemplo.com.br", r[1]["corpo"])
+        painel = re.search(r"function falarComODono\(botao\) \{.*?\n  \}", js, re.S).group(0)
+        self.assertIn("const WHOIS = 'https://registro.br/tecnologia/ferramentas/whois/?search=';", js)
+        self.assertIn("WHOIS + encodeURIComponent(nome)", painel)
+        self.assertIn("mensagemAoDono(nome)", painel)
+        # o painel nao diz mais que o e-mail "nem sempre" aparece e dita onde copiar (02/12/2026)
+        self.assertNotIn("nem sempre mostra", painel)
+        self.assertIn("copie o e-mail do bloco do contato do titular", painel)
+        self.assertIn("02/12/2026", painel)
+        # o site nao consulta, nao envia e nao guarda: nada de rede nem de armazenamento no painel
+        for proibido in ("fetch(", "localStorage", "Disputa.consultar", "entity/"):
+            self.assertNotIn(proibido, painel)
+        self.assertNotIn("entity/", js)
+        # legalRepresentative so em comentario: nenhuma linha de codigo o le
+        for linha in js.splitlines():
+            if "legalRepresentative" in linha:
+                self.assertRegex(linha.strip(), r"^(\*|//)", linha)
 
-    def test_conferencia_ao_vivo_le_o_rdap_depois_do_fechamento(self):
-        """O app nao chama de REGISTRADO um nome travado nem um leilao fechado."""
+    def test_lista_com_a_rodada_inteira_nao_trava_a_pagina(self):
+        """Entre a lista e a abertura a pagina inicial mostra a rodada toda (157
+        mil nomes em 12/10/2026). Tres custos medidos naquele dia num celular
+        (CPU 4x): um URL criado por nome para achar o .com (~1,9 s), a lista
+        reordenada a cada pintura (~0,35 s) e refeita inteira a cada .com
+        conferido (~1,6 s a cada 400 ms)."""
         import shutil
         node = shutil.which("node")
         if not node:
             self.skipTest("sem node")
-        js = _fonte_da_lista()
-        funcao = re.search(r"async function consultarRdap\(dominio\) \{.*?\n\}", js, re.S).group(0)
-        # consultarRdap delega a window.Disputa.consultar (disputa.js), que ja
-        # devolve {status, recurso, json}; so essa fronteira precisa de mock aqui.
-        roteiro = (funcao + """
-const respostas = {
-  'exemplo.com.br': [200, 'release-process-waiting', {objectClassName: 'domain'}],
-  'carro.com.br': [200, 'competitive-release-process-closed;date=2026-09-16T18:00:00Z',
-                    {objectClassName: 'domain', publicIds: [{type: 'ticket'}, {type: 'ticket'}]}],
-  'liberados.com.br': [200, '', {objectClassName: 'domain', status: ['active']}],
-};
-globalThis.window = { Disputa: { consultar: async (caminho) => {
-  const [status, recurso, json] = respostas[caminho.replace('domain/', '')];
-  return { status, recurso, json };
-} } };
-(async () => { for (const d of Object.keys(respostas)) console.log(JSON.stringify(await consultarRdap(d))); })();
+        raiz = os.path.dirname(__file__)
+        pc = open(os.path.join(raiz, "web", "pontocom.js"), encoding="utf-8").read()
+        funcao = re.search(r"  const ROTULO_SIMPLES = [^\n]+\n  function rotulo\(dominio\) \{.*?\n  \}", pc, re.S).group(0)
+        atalho = "    if (ROTULO_SIMPLES.test(bruto)) return bruto;\n"
+        self.assertIn(atalho, funcao)
+        self.assertLess(funcao.index(atalho), funcao.index("new URL("))
+        nomes = ["Vacina.app.br", "café.com.br", "ação.net.br", "-a.com.br", "a-.com.br", "", "x.com.br", "a_b.com.br",
+                 "xn--caf-dma.com.br", "123.com.br", "a" * 63 + ".com.br", "a" * 64 + ".com.br", "A B.com.br", "a..com.br"]
+        roteiro = (f"const TLD = 'com';{funcao}; const novo = rotulo;"
+                   f"const antigo = (() => {{ {funcao.replace(atalho, '')}; return rotulo; }})();"
+                   f"console.log(JSON.stringify({json.dumps(nomes)}.map((n) => [novo(n), antigo(n)])))")
+        pares = json.loads(subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout)
+        for nome, (novo, antigo) in zip(nomes, pares):
+            self.assertEqual(novo, antigo, nome)                 # o atalho da o mesmo que o caminho do URL
+        self.assertEqual([p[0] for p in pares[:4]], ["vacina", "xn--caf-dma", "xn--ao-siap", ""])
+        # sem nenhum .com conferido, a lista nem pergunta nome a nome
+        estado_do_nome = re.search(r"function estadoDoNome\(dominio\) \{.*?\n  \}", pc, re.S).group(0)
+        self.assertIn("if (!estados.size) return '';", estado_do_nome)
+        # a rodada e ordenada uma vez, na carga, antes de virar a base da lista
+        rodada = open(os.path.join(raiz, "site_modelo", "lista", "rodada.js"), encoding="utf-8").read()
+        ordena = "juntos.sort((a, b) => b[N] - a[N] || desempateDaNota(a[D], b[D]));"
+        self.assertLess(rodada.index(ordena), rodada.index("estado.rodada = juntos;"))
+        # a mesma ordem da lista: TestExtensoes.test_desempate_poe_com_br_na_frente
+        # cada .com conferido so refaz a lista se ha filtro pelo estado do .com
+        eventos = open(os.path.join(raiz, "site_modelo", "lista", "eventos.js"), encoding="utf-8").read()
+        mudou = re.search(r"addEventListener\('pontocom:mudou', \(\) => \{.*?\n  \}\);", eventos, re.S).group(0)
+        self.assertIn("if (estado.comAgora) aplicar({ manterOrdem: true }); else pintarTabela();", mudou)
+        lote = re.search(r"addEventListener\('pontocom:lote', \(\) => \{.*?\n  \}\);", eventos, re.S).group(0)
+        self.assertIn("aplicar({ manterOrdem: true });", lote)                # as contagens fecham no fim do lote
+
+    def test_ficha_diz_se_o_nome_registrado_tem_site(self):
+        """"Tem site?": sem registro A no nome nem no www, nao ha site no ar. Falha
+        do resolvedor nunca vira "sem site"."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"), encoding="utf-8").read()
+        funcao = re.search(r"async function apontaParaServidor\(nome\) \{.*?\n  \}", js, re.S).group(0)
+        roteiro = ("const DNS_PUBLICO = 'https://dns.google/resolve';" + funcao + """
+const zona = { 'tem.com.br': { Status: 0, Answer: [{ type: 1, data: '1.2.3.4' }] }, 'www.tem.com.br': { Status: 3 },
+  'sowww.com.br': { Status: 0 }, 'www.sowww.com.br': { Status: 0, Answer: [{ type: 5, data: 'x.' }, { type: 1, data: '1.2.3.4' }] },
+  'nada.com.br': { Status: 3 }, 'www.nada.com.br': { Status: 0, Answer: [{ type: 5, data: 'x.' }] },
+  'falha.com.br': { Status: 2 }, 'www.falha.com.br': { Status: 3 },
+  'so6.com.br': { Status: 0, Answer: [{ type: 28, data: '2001:db8::1' }] }, 'www.so6.com.br': { Status: 3 } };
+const pedidos = [];
+globalThis.fetch = async (url) => { pedidos.push(url); const host = new URL(url).searchParams.get('name');
+  return { ok: host !== 'fora.com.br', status: 200, json: async () => zona[host] || { Status: 3 } }; };
+(async () => { const r = []; for (const n of ['tem.com.br', 'sowww.com.br', 'nada.com.br', 'falha.com.br', 'fora.com.br', 'so6.com.br']) r.push(await apontaParaServidor(n));
+  console.log(JSON.stringify([r, pedidos.slice(0, 4)])); })();
 """)
-        saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout.splitlines()
-        r = [json.loads(l) for l in saida]
-        self.assertEqual(r[0], {"situacao": "AGUARDANDO_LIBERACAO", "candidatos": 0})
-        self.assertEqual(r[1], {"situacao": "COMPETITIVO", "candidatos": 2})
-        self.assertEqual(r[2]["situacao"], "REGISTRADO")
+        r, pedidos = json.loads(subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout)
+        # devolve o host que tem endereco (o link "Abrir" vai para ele); so IPv6 tambem conta
+        self.assertEqual(r, ["tem.com.br", "www.sowww.com.br", "", None, None, "so6.com.br"])
+        self.assertEqual(sorted(pedidos), ["https://dns.google/resolve?name=tem.com.br&type=A",
+                                           "https://dns.google/resolve?name=tem.com.br&type=AAAA",
+                                           "https://dns.google/resolve?name=www.tem.com.br&type=A",
+                                           "https://dns.google/resolve?name=www.tem.com.br&type=AAAA"])
+        # so o nome registrado em dia ganha a linha
+        self.assertIn("f.tipo === 'registrado' ? '<p class=\"ficha-site ficha-nota\" hidden></p>' : ''", js)
+
+    def test_achados_da_revisao_de_12_10(self):
+        """Revisao das mudancas de 12/10/2026 (ficha e lista), ponto a ponto."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        raiz = os.path.dirname(__file__)
+        js = open(os.path.join(raiz, "site_modelo", "ficha.js"), encoding="utf-8").read()
+        # 1. nome agendado com a abertura ja passada nao pula para a rodada do mes seguinte
+        funcao = re.search(r"function aberturaDoAgendado\(f, agora\) \{.*?\n  \}", js, re.S).group(0)
+        roteiro = ("""
+const aberturas = ['2026-10-14T18:00:00Z', '2026-11-11T18:00:00Z'].map((d) => new Date(d));
+const proximaAbertura = (depois) => aberturas.find((a) => a > depois) || null;
+""" + funcao + """
+const iso = (d) => (d ? d.toISOString() : null);
+const em = (s) => new Date(s);
+console.log(JSON.stringify([
+  iso(aberturaDoAgendado({ abre: em('2026-10-14T18:00:00Z') }, em('2026-10-12T15:00:00Z'))),   // antes: a do cabecalho
+  iso(aberturaDoAgendado({ abre: em('2026-10-14T18:00:00Z') }, em('2026-10-14T18:02:00Z'))),   // 2 min depois: a mesma
+  iso(aberturaDoAgendado({ abre: null }, em('2026-10-14T18:02:00Z'))),                         // sem data: o calendario, sem pular
+  iso(aberturaDoAgendado({ abre: em('2026-10-14T00:00:00Z') }, em('2026-10-12T15:00:00Z'))),   // data sem hora: ainda bate com o calendario
+  iso(aberturaDoAgendado({ abre: em('2026-12-25T18:00:00Z') }, em('2026-10-12T15:00:00Z'))),   // data que nao bate: o calendario manda
+  iso(aberturaDoAgendado({ abre: null }, em('2026-10-16T18:00:00Z'))),                         // dois dias depois: ja e a de novembro
+]));""")
+        r = json.loads(subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(r, ["2026-10-14T18:00:00.000Z", "2026-10-14T18:00:00.000Z", "2026-10-14T18:00:00.000Z",
+                             "2026-10-14T00:00:00.000Z", "2026-10-14T18:00:00.000Z", "2026-11-11T18:00:00.000Z"])
+        self.assertIn("const abrindo = Boolean(abre && abre <= agora);", js)
+        self.assertIn("if (abre && !abrindo) {", js)                     # sem lembrete para uma hora que passou
+        # 2. a segunda resposta "agendado" nao apaga os acompanhados da fila, e a automatica nao repete a
+        # consulta ate a abertura: nem ao abrir (acompanhados e joias) nem na revisao de 20 min
+        r = _lista_js(_FILA_JS + """
+            const itens = ['a', 'b', 'c', 'd', 'e', 'f'].map((x) => linha(x + '.com.br', x === 'b' || x === 'e' ? 1 : 0));
+            montar(itens);
+            L.estado.filtro = 'sem_competicao';
+            L.estado.acompanhados.set('c.com.br', { t: 1 });
+            responder(() => ({ tipo: 'agendado', abre: new Date('2026-10-14T18:00:00Z') }));
+            L.enfileirar(itens.slice(0, 4));
+            await esvaziar();
+            const fila = [...consultas];
+            const linhas = itens.slice(0, 4).map((it) => [it[L.SS], it[L.VF]]);
+            L.estado.acompanhados.set('f.com.br', { t: 0 });
+            L.conferirAoAbrir();
+            await esvaziar();
+            const aoAbrir = consultas.slice(fila.length);
+            let revisar = null;
+            setInterval = (fn) => { revisar = fn; return 1; };
+            L.iniciarRevisao();
+            const antes = consultas.length;
+            revisar();
+            await esvaziar();
+            return { fila, linhas, iSemComp: L.iSemComp, aoAbrir, revisao: consultas.slice(antes) };""",
+            agora="2026-10-13T15:00:00Z")
+        self.assertEqual(r["fila"], ["a.com.br", "b.com.br", "c.com.br"])       # d sai; o acompanhado c fica
+        self.assertEqual(r["linhas"], [[r["iSemComp"], 0]] * 4)                  # nenhuma linha muda
+        self.assertEqual(r["aoAbrir"], ["f.com.br", "e.com.br"])                 # c e b (joia) adiados
+        self.assertEqual(r["revisao"], [])                                       # f ja e recente; c, adiado
+        # 4. o foco a devolver vence e qualquer gesto o cancela; controles iguais se distinguem pela posicao
+        tabela = open(os.path.join(raiz, "site_modelo", "lista", "tabela.js"), encoding="utf-8").read()
+        self.assertIn("for (const gesto of ['focusin', 'pointerdown', 'keydown']) {", tabela)
+        self.assertIn("if (Date.now() > focoAte) { focoPendente = null; return; }", tabela)
+        self.assertIn("corpo.querySelectorAll(pendente.seletor)[pendente.posicao]", tabela)
+
+    def test_ficha_e_conferencia_leem_o_nome_agendado(self):
+        """Entre a lista e a abertura o RDAP responde `release-process-scheduled`
+        (tabela da busca oficial, lida em 12/10/2026): nao e pedido pendente
+        na ficha nem "pedido aberto" na lista. A leitura em si esta em
+        TestLeituraDoRdap; aqui, o que cada tela faz com ela."""
+        js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"), encoding="utf-8").read()
+        # a ficha tem cartao, frase curta e cor para o estado
+        self.assertIn("} else if (f.tipo === 'agendado') {", js)
+        self.assertIn("agendado: 'Na lista da próxima rodada'", js)
+        css = open(os.path.join(os.path.dirname(__file__), "site_modelo", "extra.css"), encoding="utf-8").read()
+        self.assertIn(".ficha-agendado", css)
+        # a lista: a resposta nao vira situacao nenhuma, e a linha de status explica
+        r = _lista_js(_FILA_JS + """
+            const it = linha('a.com.br');
+            montar([it]);
+            responder(() => ({ tipo: 'agendado', abre: new Date('2026-10-14T18:00:00Z') }));
+            L.enfileirar([it], true);
+            await esvaziar();
+            return [it[L.SS] === L.iSemComp, it[L.VF], L.estado.aoVivo.has('a.com.br'),
+                    L.estado.conferidos.has('a.com.br'), $('#ao-vivo').textContent];""",
+            agora="2026-10-13T15:00:00Z")
+        self.assertEqual(r[:4], [True, 0, False, False])
+        self.assertIn("O Registro.br confirma a.com.br na lista", r[4])
 
     def test_sequencia_da_ficha(self):
         """Tres travas seguidas: leilao. Mes sem lista guardada nao prova ausencia."""
@@ -4025,6 +5346,105 @@ globalThis.window = { Disputa: { consultar: async (caminho) => {
         self.assertEqual(r[6]["proxima"], "nenhuma")
         self.assertEqual((r[7]["seguidas"], r[7]["proxima"]), (4, "leilao"))
 
+    def test_travou_na_ultima_da_ficha(self):
+        """
+        Status 5 vale para quem travou e para o recem-cancelado. So a linha do
+        indice prova ausencia (ele guarda quem passou duas vezes ou mais), e
+        so se a rodada ja foi indexada; dois visiveis provam a trava.
+        """
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"), encoding="utf-8").read()
+        funcoes = [re.search(r"  function " + f + r"\(.*?\n  \}", js, re.S).group(0)
+                   for f in ("travouNaUltima", "situacaoCurta")]
+        situacoes = re.search(r"  const SITUACOES = \{.*?\};", js, re.S).group(0)
+        jul_a_set = ["2026-07-08", "2026-08-12", "2026-09-09"]
+        casos = [
+            (jul_a_set, "1,2", "2026-09", 0),      # setembro na linha: travou
+            (jul_a_set, "1e,2e", "2026-09", 0),    # com a marca de elegivel
+            (jul_a_set, None, "2026-09", 3),       # fora do indice, 3 visiveis: travou
+            (jul_a_set, "0,1", "2026-09", 0),      # linha sem setembro, indexado: cancelado
+            (jul_a_set, None, "2026-09", 0),       # fora do indice: pode ter passado so agora
+            (jul_a_set, "0,1", "2026-10", 1),      # outubro ainda fora do indice
+            ([], None, "2026-09", 0),              # sem indice
+        ]
+        saida = subprocess.run([node, "-e", situacoes + "\n".join(funcoes)
+                                + f"; for (const c of {json.dumps(casos)}) console.log(JSON.stringify(travouNaUltima(...c)));"
+                                "for (const n of [true, false, null]) console.log(JSON.stringify(situacaoCurta({tipo: 'travado', naUltima: n})))"],
+                               capture_output=True, text=True, check=True).stdout.splitlines()
+        r = [json.loads(l) for l in saida]
+        self.assertEqual(r[:7], [True, True, True, False, None, None, None])
+        self.assertEqual(r[7], ["travado", "Travou e volta na próxima rodada"])
+        self.assertEqual(r[8], ["travado", "Cancelado, espera a próxima lista"])
+        self.assertEqual(r[9], ["travado", "Espera a próxima lista de liberação"])
+
+    def test_ficha_separa_travado_de_cancelado(self):
+        """O cartao do status 5: um texto para cada resposta do indice."""
+        import shutil
+        from datetime import date, timedelta
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        hoje = date.today()
+        ultima_data = hoje - timedelta(days=20)
+        # Os dois meses anteriores não podem cair no mês da última abertura:
+        # em 20/11/2026, hoje-50 e hoje-20 são os dois outubro e o teste
+        # lia "cancelado" como trava da última rodada.
+        inicio_mes = ultima_data.replace(day=1)
+        ultima = ultima_data.isoformat()
+        proxima = (hoje + timedelta(days=12)).isoformat()
+        rodadas = [(inicio_mes - timedelta(days=70)).isoformat(),
+                   (inicio_mes - timedelta(days=40)).isoformat(), ultima]
+        cal = {"aberturas": [rodadas[0], rodadas[1], ultima, proxima], "hora_abertura": 15, "dias_lista_antes": 2}
+        fatia = "travou.com.br\t1,2\ncancelado.com.br\t0,1\n"
+        disputas = {"fases": ["rodada"], "rodadas": {ultima: {"nomes": {"disputado.com.br": [3, 0]}}}}
+        # a PAUSA entre consultas vira numero: setTimeout dispara na hora
+        roteiro = f"""
+globalThis.setTimeout = (fn) => {{ Promise.resolve().then(fn); return 0; }};
+globalThis.window = globalThis;
+globalThis.document = {{ querySelector: (s) => (s === '#p-calendario' ? {{ textContent: {json.dumps(json.dumps(cal))} }} : null),
+                         addEventListener: () => {{}} }};
+globalThis.location = {{ search: '', origin: 'https://liberados.com.br' }};
+const resposta = (corpo, texto) => ({{ ok: true, json: async () => corpo, text: async () => texto }});
+const rdap = rdapFalso(() => [200, 'release-process-waiting', {{ objectClassName: 'domain' }}]);
+globalThis.fetch = async (url) => {{
+  url = String(url);
+  if (ehRdap(url)) return rdap(url);
+  if (url.endsWith('/passagens/rodadas.json')) return resposta({{ rodadas: {json.dumps(rodadas)}, fatias: 256 }});
+  if (url.includes('/passagens/')) return resposta(null, {json.dumps(fatia)});
+  if (url.endsWith('/disputas.json')) return resposta({json.dumps(disputas)});
+  return {{ ok: false, status: 404, json: async () => null, text: async () => '' }};
+}};
+carregarDisputa();
+(0, eval)(require('fs').readFileSync('site_modelo/ficha.js', 'utf8'));
+(async () => {{
+  const saida = {{}};
+  for (const n of ['travou.com.br', 'disputado.com.br', 'cancelado.com.br', 'incerto.com.br']) {{
+    const alvo = {{ dataset: {{}}, innerHTML: '', querySelector: () => null }};
+    await Ficha.conferir(n, n, alvo);
+    saida[n] = alvo.innerHTML;
+  }}
+  console.log(JSON.stringify(saida));
+}})();
+"""
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        r = json.loads(subprocess.run([node, "-e", _RDAP_FALSO + roteiro], capture_output=True, text=True,
+                                      check=True, cwd=raiz).stdout)
+        for nome in ("travou.com.br", "disputado.com.br"):
+            self.assertIn("travou e volta na próxima rodada", r[nome])
+            self.assertIn("O nome volta na <strong>rodada de", r[nome])
+        self.assertIn("foi cancelado e espera a próxima lista", r["cancelado.com.br"])
+        self.assertIn("não estava na lista da última rodada", r["cancelado.com.br"])
+        self.assertIn("espera a próxima lista de liberação", r["incerto.com.br"])
+        self.assertIn("Ou ele travou na última rodada", r["incerto.com.br"])
+        lista = (date.fromisoformat(proxima) - timedelta(days=2)).strftime("%d/%m/%Y")
+        for nome in ("cancelado.com.br", "incerto.com.br"):
+            self.assertNotIn("travou e volta", r[nome])
+            self.assertIn("Deve entrar na <strong>rodada de", r[nome])
+            self.assertIn(f"a lista sai em {lista}", r[nome])
+
 
 class TestArquivoDasRodadas(unittest.TestCase):
     """A base propria: listas guardadas uma vez e contagem que so cresce."""
@@ -4053,6 +5473,12 @@ class TestArquivoDasRodadas(unittest.TestCase):
             self._item("a.com.br", s.AGUARDANDO_LIBERACAO, 0),
             self._item("c.com.br", s.COMPETITIVO, 5, elegivel=1, em_leilao=1),
         ], gerado="2026-09-17T00:00:00+00:00"))
+        # pedido comum depois do fechamento (status 1) nao e candidato da rodada
+        base = arq.acumular(base, self._dados([
+            self._item("a.com.br", s.LIVRE_COM_TICKET, 4),
+            self._item("d.com.br", s.LIVRE_COM_TICKET, 2),
+            self._item("e.com.br", s.REGISTRADO, 2),
+        ], gerado="2026-09-30T00:00:00+00:00"))
         rodada = base["rodadas"]["2026-09-09"]
         self.assertEqual(rodada["nomes"], {"a.com.br": [3, 0], "c.com.br": [5, 2]})
         self.assertEqual((rodada["conferidos"], rodada["na_lista"]), (3, 125453))
@@ -4106,6 +5532,59 @@ class TestLembretesDeRodada(unittest.TestCase):
         self.assertEqual(texto.count("BEGIN:VEVENT"), 2)
         self.assertTrue(all(len(l.encode("utf-8")) <= 75 for l in linhas))
         self.assertEqual(texto, lembretes.ics_da_rodada(calendario.abertura(2026, 10)))
+        # PRODID com o nome do site; UID e DTSTAMP iguais aos ja importados
+        self.assertIn("PRODID:-//Liberados//rodada//PT", linhas)
+        self.assertIn("UID:lista-2026-10-14@liberado", linhas)
+        self.assertIn("UID:rodada-2026-10-14@liberado", linhas)
+        self.assertEqual(linhas.count("DTSTAMP:20261014T180000Z"), 2)
+
+    def test_agenda_js_troca_o_prodid_sem_mudar_o_uid(self):
+        """O .ics montado no navegador segue a mesma regra do servido."""
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "site_modelo", "agenda.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertIn("'PRODID:-//Liberados//agenda//PT'", js)
+        self.assertIn("`UID:${ev.uid || utc(ev.inicio)}@liberado`", js)
+
+    def test_fim_da_rodada_aberta_servido(self):
+        """
+        "Lembrar do fim da rodada" so tinha o .ics montado no navegador, que
+        no iPhone vira arquivo baixado. Agora o build serve
+        lembretes/fechamento/<dia do fim>.ics enquanto o fim esta pela frente,
+        com o UID do evento do fase.js, e o botao aponta para ele.
+        """
+        import tempfile
+        from garimpo.casos import lembretes
+        fim = "2026-10-21T15:00:00-03:00"
+        texto = lembretes.ics_do_fechamento(datetime.datetime.fromisoformat(fim))
+        linhas = texto.split("\r\n")
+        self.assertIn("PRODID:-//Liberados//rodada//PT", linhas)
+        self.assertIn("UID:fim-rodada-2026-10-21@liberado", linhas)
+        self.assertIn("DTSTART:20261021T173000Z", linhas)
+        self.assertIn("DTEND:20261021T180000Z", linhas)
+        self.assertIn("DTSTAMP:20261021T180000Z", linhas)       # deterministico
+        self.assertIn("SUMMARY:Rodada de liberação fecha hoje às 15h", linhas)
+        self.assertTrue(all(len(l.encode("utf-8")) <= 75 for l in linhas))
+        antes = datetime.datetime(2026, 10, 15, 12, tzinfo=datetime.timezone.utc)
+        depois = datetime.datetime(2026, 10, 21, 18, 1, tzinfo=datetime.timezone.utc)
+        with tempfile.TemporaryDirectory() as d:
+            pasta = os.path.join(d, "lembretes")
+            lembretes.escrever(pasta, [], None)
+            self.assertEqual(lembretes.escrever_fechamento(pasta, fim, antes), 1)
+            with open(os.path.join(pasta, "fechamento", "2026-10-21.ics"), encoding="utf-8", newline="") as f:
+                self.assertEqual(f.read(), texto)
+            # passado o fim, a pasta some: evento morto nao e servido
+            self.assertEqual(lembretes.escrever_fechamento(pasta, fim, depois), 0)
+            self.assertFalse(os.path.exists(os.path.join(pasta, "fechamento")))
+            self.assertEqual(lembretes.escrever_fechamento(pasta, None, antes), 0)
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        exportar = open(os.path.join(raiz, "exportar_site.py"), encoding="utf-8").read()
+        self.assertLess(exportar.index("lembretes.escrever_rodadas("), exportar.index("lembretes.escrever_fechamento("))
+        fase = open(os.path.join(raiz, "site_modelo", "lista", "fase.js"), encoding="utf-8").read()
+        evento = fase[fase.index("cabecalho: 'Lembrar do fim da rodada'"):]
+        self.assertIn("uid: `fim-rodada-${fim.toISOString().slice(0, 10)}`,", evento)
+        self.assertIn("servido: `/lembretes/fechamento/${fim.toLocaleDateString('en-CA', { timeZone: FUSO })}.ics`,",
+                      evento)
 
     def test_rodadas_depois_da_pasta_refeita(self):
         import tempfile
@@ -4148,59 +5627,10 @@ process.stdout.write(JSON.stringify([
         saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout
         self.assertEqual(json.loads(saida), [True, True, False, False, False, False])
 
-    def test_etiqueta_elegivel_conta_o_desfecho_com_a_rodada_fechada(self):
-        """'elegivel' num nome ja registrado, rodada fechada, seria lido como
-        'ainda em leilao, da para entrar'. O desfecho e o proprio selo
-        ('leilao encerrado', cinza, sem a cor de convite), nao uma segunda
-        etiqueta; fechada, a etiqueta 'elegivel' nao aparece em nome nenhum.
-        Os motivos da nota nao ficam na linha; so 'extensao restrita' fica,
-        como aviso (avisoDeRestricao)."""
-        import shutil
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("sem node")
-        js = _fonte_da_lista()
-        pegar = lambda nome: re.search(r"function " + nome + r"\(.*?\n\}", js, re.S).group(0)
-        roteiro = """
-const SS = 1, E = 4, M = 5;
-const iLeilao = 0, iRegistrado = 1, iLivre = 2;
-const NAO_VERIFICADO = -1;
-const SELOS = { REGISTRADO: ['registrado', 'registrado'], LIVRE: ['livre', 'livre agora'] };
-const SELOS_FECHADA = {};
-const esc = (x) => x;
-const estado = { dados: { status: ['COMPETITIVO', 'REGISTRADO', 'LIVRE'],
-  motivos: ['nome curto', 'elegível ao leilão', 'sigla de 3 letras', 'três letras .com.br',
-            'extensão ia.br', 'extensão restrita: só pessoa física'] } };
-let fechada = false;
-const rodadaFechada = () => fechada;
-""" + "\n".join(pegar(n) for n in ("etiquetaElegivel", "selo", "avisoDeRestricao")) + """
-const linha = (ss, e, m) => { const it = []; it[SS] = ss; it[E] = e; it[M] = m || [0, 1]; return it; };
-const r = [];
-r.push(etiquetaElegivel(linha(iLivre, 1)));          // aberta: convite
-r.push(etiquetaElegivel(linha(iLeilao, 1)));         // aberta, em leilao: nada
-fechada = true;
-r.push(etiquetaElegivel(linha(iRegistrado, 1)));     // fechada: nada ao lado do nome
-r.push(selo(linha(iRegistrado, 1)));                 // fechada: o selo conta
-r.push(selo(linha(iRegistrado, 0)));                 // nao elegivel: registrado
-r.push(avisoDeRestricao(linha(iLivre, 0, [0, 4])));  // extensao comum: nada
-r.push(avisoDeRestricao(linha(iLivre, 0, [2, 5])));  // restrita: o aviso
-process.stdout.write(JSON.stringify(r));
-"""
-        saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout
-        aberta, em_leilao, fechada, selo_el, selo_nao, sem_aviso, restrita = json.loads(saida)
-        self.assertIn(">elegível<", aberta)
-        self.assertEqual(em_leilao, "")
-        self.assertEqual(fechada, "")
-        self.assertIn('class="selo registrado">leilão encerrado', selo_el)
-        self.assertIn("já tem dono", selo_el)
-        self.assertIn(">registrado<", selo_nao)
-        self.assertEqual(sem_aviso, "")
-        self.assertIn('class="aviso-restrita">extensão restrita: só pessoa física<', restrita)
-
     def test_conferir_ao_abrir_pula_quem_e_recente_mas_nao_a_lista_compartilhada(self):
         js = _fonte_da_lista()
         corpo = re.search(r"function conferirAoAbrir\(\) \{.*?\n\}", js, re.S).group(0)
-        self.assertIn(".filter((it) => !recenteConferido(it))", corpo)
+        self.assertIn(".filter((it) => !recenteConferido(it) && !aindaAdiado(it))", corpo)
         # a lista compartilhada (?lista=) fica fora do filtro: quem abriu o link quer o numero fresco
         linha_compartilhada = next(l for l in corpo.splitlines() if "compartilhada =" in l)
         self.assertNotIn("recenteConferido", linha_compartilhada)
@@ -4255,66 +5685,80 @@ process.stdout.write(JSON.stringify({{ tamanho: estado.conferidos.size, vf: it[V
         self.assertTrue(r["recente"])                  # e recenteConferido reconhece: nao reconfere
 
     def test_conferencia_nao_duplica_a_mensagem_do_bloqueio(self):
-        # com window.Disputa bloqueado, e.message ja e "Não deu
-        # para conferir agora...", e o prefixo generico ("A conferência
-        # parou:") duplicaria a frase e deixaria ".." no meio.
-        import shutil
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("sem node")
-        js = _fonte_da_lista()
-        processar = re.search(r"async function processarFila\(\) \{.*?\n\}", js, re.S).group(0)
-        catch = re.search(r"\} catch \(e\) \{.*?\n    \}", processar, re.S).group(0)
-        # bloqueado: e.message ja e a mensagem completa, sem o prefixo generico
+        # com window.Rdap bloqueado, e.message ja e "Não deu para conferir
+        # agora...", e o prefixo generico ("A conferência parou:") duplicaria
+        # a frase e deixaria ".." no meio.
         for bloqueado, tem_prefixo_generico in ((True, False), (False, True)):
-            roteiro = f"""
-let fila = {{}};
-let avisado = null;
-const avisar = (t) => {{ avisado = t; }};
-const window = {{ Disputa: {{ bloqueado: () => {str(bloqueado).lower()} }} }};
-const erroLancado = {{ message: 'Não deu para conferir agora; tente de novo em 5 min.' }};
-try {{ throw erroLancado; {catch}
-process.stdout.write(JSON.stringify(avisado));
-"""
-            saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout
-            avisado = json.loads(saida)
-            self.assertEqual(avisado.startswith("A conferência parou:"), tem_prefixo_generico)
+            avisado = _lista_js(_FILA_JS + """
+                const itens = [linha('a.com.br'), linha('b.com.br')];
+                montar(itens);
+                window.Rdap = { bloqueado: () => entrada.e,
+                  estado: async (d) => { consultas.push(d); throw new Error('Não deu para conferir agora; tente de novo em 5 min.'); } };
+                L.enfileirar(itens);
+                await esvaziar();
+                return { aviso: $('#ao-vivo').textContent, consultas };""", bloqueado)
+            self.assertEqual(avisado["consultas"], ["a.com.br"])          # a fila para no primeiro erro
+            self.assertEqual(avisado["aviso"].startswith("A conferência parou:"), tem_prefixo_generico)
             if not tem_prefixo_generico:      # bloqueado: a frase pronta ja termina em ".", sem duplicar
-                self.assertNotIn("..", avisado)
+                self.assertNotIn("..", avisado["aviso"])
 
 
 class TestFicha(unittest.TestCase):
     """A pagina /quando-volta/: navegacao, espelho sem formulario, scripts."""
 
+    def test_o_com_do_mesmo_nome_na_ficha(self):
+        """
+        A ficha (pagina e dialogo) diz se o .com do mesmo nome esta livre
+        agora, pelo pontocom.js. O botao usa data-com-ficha, nao data-com: o
+        interruptor "Mostrar o .com" conta todo [data-com] como nome da pagina.
+        """
+        js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"),
+                  encoding="utf-8").read()
+        self.assertIn('<div class="ficha-com"></div>', js)
+        conferir = re.search(r"async function conferir\(nome, exibe, alvo\) \{.*?\n  \}", js, re.S).group(0)
+        self.assertIn("secaoDoCom(nome, alvo);", conferir)
+        abrir = re.search(r"async function abrir\(bruto\) \{.*?\n  \}", js, re.S).group(0)
+        self.assertIn("comDoNome(nome)", abrir)
+        self.assertIn("data-com-ficha", js)
+        self.assertNotIn('data-com="', js)
+        for estado in ("livre", "caindo", "a_venda", "com_dono"):
+            self.assertIn(f"case '{estado}':", js)
+
     def test_aba_e_espelho(self):
-        from garimpo.web import paginas
+        from garimpo.web import paginas, markdown
         self.assertIn(("quando-volta", "Quando volta"), paginas.NAVEGACAO)
         modelo = os.path.join(os.path.dirname(__file__), "site_modelo")
         pagina = next(p for p in paginas.carregar(modelo) if p.slug == "quando-volta")
-        self.assertEqual(pagina.scripts, ("disputa.js", "agenda.js", "ficha.js"))
-        md = paginas.markdown_da_pagina(pagina, {})
+        self.assertEqual(pagina.scripts, ("rdap.js", "disputa.js", "desfecho.js", "pontocom.js", "agenda.js", "ficha.js"))
+        md = markdown.markdown_da_pagina(pagina, {})
         self.assertNotIn("Consultar", md)             # o formulario nao vira texto
         self.assertIn("/quando-volta/?d=nome.com.br", md)
 
     def test_ficha_nunca_le_dado_pessoal_alem_do_nome(self):
         js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"), encoding="utf-8").read()
         codigo = "\n".join(l for l in js.splitlines() if not l.strip().startswith(("*", "//", "/*")))
-        for proibido in ("legalRepresentative", "publicIds.find", "email", "adr"):
+        # "Falar com o dono" (12/10/2026) nao mudou a regra: o contato aparece
+        # no whois do Registro.br, nao aqui
+        for proibido in ("legalRepresentative", "publicIds.find", "email", "adr", "'tel'"):
             self.assertNotIn(proibido, codigo)
 
-    def test_nome_fora_da_regra_nao_e_livre(self):
-        # a.com.br responde 404 no RDAP como um nome livre, mas e "Dominio invalido"
-        import shutil
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("sem node")
-        js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"), encoding="utf-8").read()
-        funcao = re.search(r"function foraDaRegra\(exibe\) \{.*?\n  \}", js, re.S).group(0)
-        nomes = ["a.com.br", "ab.com.br", "123.com.br", "2a.com.br", "é.com.br", "café.com.br",
-                 "a" * 26 + ".com.br", "a" * 27 + ".com.br"]
-        saida = subprocess.run([node, "-e", funcao + f"; process.stdout.write(JSON.stringify({json.dumps(nomes)}.map(foraDaRegra)))"],
-                               capture_output=True, text=True, check=True).stdout
-        self.assertEqual(json.loads(saida), [True, False, True, False, True, False, False, True])
+    def test_rdap_antes_de_quem_consulta(self):
+        """disputa.js le window.Rdap ao carregar: toda pagina que o traz traz rdap.js antes."""
+        from garimpo.web import paginas
+        modelo = os.path.join(os.path.dirname(__file__), "site_modelo")
+        listas = [(p.url("/"), p.scripts) for p in paginas.carregar(modelo)]
+        listas.append(("letras", ("rdap.js", "disputa.js", "letra.js")))
+        fonte = open(os.path.join(os.path.dirname(__file__), "garimpo", "web", "letras.py"), encoding="utf-8").read()
+        self.assertIn('("rdap.js", "disputa.js", "letra.js")', fonte)
+        precisam = ("disputa.js", "ficha.js", "letra.js", "seu-nome.js", "lista/app.js", "acervo.js")
+        for onde, scripts in listas:
+            for s in precisam:
+                if s in scripts:
+                    self.assertIn("rdap.js", scripts, onde)
+                    self.assertLess(scripts.index("rdap.js"), scripts.index(s), (onde, s))
+        app = open(os.path.join(os.path.dirname(__file__), "web", "index.html"), encoding="utf-8").read()
+        self.assertLess(app.index("/static/rdap.js"), app.index("/static/disputa.js"))
+        self.assertLess(app.index("/static/disputa.js"), app.index("/static/app.js"))
 
     def test_resumo_da_ficha_na_lista(self):
         """O "i" da linha abre o resumo da ficha (Ficha.abrir); o nome segue levando ao Registro.br."""
@@ -4322,9 +5766,11 @@ class TestFicha(unittest.TestCase):
         modelo = os.path.join(os.path.dirname(__file__), "site_modelo")
         ferramenta = next(p for p in paginas.carregar(modelo) if p.tipo == "ferramenta")
         # classico, antes do modulo da lista: a linha pergunta por window.Ficha ao se
-        # desenhar; e depois do disputa.js, que faz a consulta ao RDAP
-        self.assertLess(ferramenta.scripts.index("disputa.js"), ferramenta.scripts.index("ficha.js"))
+        # desenhar; e depois do rdap.js, que faz a consulta ao RDAP
+        self.assertLess(ferramenta.scripts.index("rdap.js"), ferramenta.scripts.index("ficha.js"))
         self.assertLess(ferramenta.scripts.index("ficha.js"), ferramenta.scripts.index("lista/app.js"))
+        # a regra do desfecho, classica, antes de quem a le por window.Desfecho
+        self.assertLess(ferramenta.scripts.index("desfecho.js"), ferramenta.scripts.index("ficha.js"))
         self.assertIn('id="p-calendario"', ferramenta.corpo)
         js = open(os.path.join(modelo, "ficha.js"), encoding="utf-8").read()
         self.assertRegex(js, r"window\.Ficha = \{[^}]*\babrir\b")
@@ -4363,34 +5809,43 @@ class TestSeuNome(unittest.TestCase):
 
     RAIZ = os.path.dirname(os.path.abspath(__file__))
 
-    def node(self, roteiro):
+    def node(self, roteiro, agora=None):
         import shutil
         node = shutil.which("node")
         if not node:
             self.skipTest("sem node")
+        # `agora` (ISO) para o `new Date()` sem argumento, que a ficha usa para a
+        # fase da rodada (Desfecho.daLeitura): sem ele, o caso "rodada aberta"
+        # de um teste com datas fixas vira "fechada" quando o calendario passa.
+        # Date.now fica no relogio das pausas, abaixo.
+        parado = "" if agora is None else (
+            "{ const _D = Date, _a = _D.parse(%s); globalThis.Date = class extends _D {"
+            " constructor(...x) { super(...(x.length ? x : [_a])); } }; }\n" % json.dumps(agora))
         # relogio falso: setTimeout avanca o relogio e dispara na hora, entao
-        # as pausas de 2,5 s viram numeros e o teste nao espera nada. fetch
-        # falso anota toda URL (nenhuma pode ser do RDAP: essa passa so por
-        # Disputa.consultar, que conta as chamadas e o instante de cada uma)
-        preparo = """
+        # as pausas de 2,5 s viram numeros e o teste nao espera nada. O fetch
+        # falso separa o RDAP (`chamadas`, com o instante de cada uma; quem
+        # consulta e web/rdap.js e web/disputa.js, carregados inteiros) do resto (`urls`)
+        preparo = _RDAP_FALSO + """
 let t = 1e12;
 Date.now = () => t;
 globalThis.setTimeout = (fn, ms) => { t += Math.max(0, ms || 0); Promise.resolve().then(fn); return 0; };
 globalThis.clearTimeout = () => {};
 globalThis.window = globalThis;
 const urls = [];
-globalThis.fetch = async (url) => { urls.push(String(url)); return { ok: false, status: 404, text: async () => '', json: async () => null }; };
+const chamadas = [];
+const respostasRdap = {};       // caminho -> [status, Nicbr-Resource, json]; fora daqui, 404 (nome livre)
+const rdap = rdapFalso(respostasRdap, (c) => chamadas.push([c, t]));
+let outras = async () => ({ ok: false, status: 404, text: async () => '', json: async () => null });
+globalThis.fetch = async (url) => { if (ehRdap(url)) return rdap(url); urls.push(String(url)); return outras(url); };
 globalThis.document = { querySelector: () => null, addEventListener: () => {} };
 globalThis.location = { search: '', origin: 'https://liberados.com.br' };
 globalThis.history = { replaceState: () => {} };
-const chamadas = [];
-window.Disputa = { consultar: async (c) => { chamadas.push([c, t]); return { status: 404, recurso: '', json: null }; },
-                   bloqueado: () => false };
+carregarDisputa();
 const fs = require('fs');
 for (const f of ['site_modelo/ficha.js', 'site_modelo/seu-nome.js']) (0, eval)(fs.readFileSync(f, 'utf8'));
 const alvo = () => ({ dataset: {}, innerHTML: '', querySelector: () => null });
 """
-        return subprocess.run([node, "-e", preparo + roteiro], capture_output=True, text=True,
+        return subprocess.run([node, "-e", parado + preparo + roteiro], capture_output=True, text=True,
                               check=True, cwd=self.RAIZ).stdout
 
     def test_candidatos(self):
@@ -4438,20 +5893,14 @@ const alvo = () => ({ dataset: {}, innerHTML: '', querySelector: () => null });
         # o indice de passagens so guarda quem passou 2 vezes ou mais: fora dele e
         # "no maximo uma vez", ou "a primeira vez" se a rodada de agora ja esta nele
         saida = self.node("""
-globalThis.fetch = async (url) => {
-  urls.push(String(url));
+outras = async (url) => {
   if (String(url).endsWith('rodadas.json')) {
     return { ok: true, json: async () => ({ fatias: 256, rodadas: ['2017-09-13', '2026-08-12', '2026-09-09'] }) };
   }
   return { ok: true, status: 200, text: async () => 'outro.com.br\\t0,1\\n', json: async () => null };
 };
-const respostas = {
-  'domain/livre.com.br': { status: 404, recurso: '', json: null },
-  'domain/a.com.br': { status: 404, recurso: '', json: null },
-  'domain/narodada.com.br': { status: 200, recurso: 'release-process-running;date=2026-09-16T18:00:00Z',
-                              json: { objectClassName: 'domain', status: ['pending create'] } },
-};
-window.Disputa.consultar = async (c) => respostas[c];
+respostasRdap['domain/narodada.com.br'] = [200, 'release-process-running;date=2026-09-16T18:00:00Z',
+                                           { objectClassName: 'domain', status: ['pending create'] }];
 const comBlocos = () => { const b = {}; return { dataset: {}, innerHTML: '',
   querySelector: (s) => (b[s] = b[s] || { innerHTML: '' }), blocos: b }; };
 (async () => {
@@ -4474,8 +5923,492 @@ const comBlocos = () => { const b = {}; return { dataset: {}, innerHTML: '',
         for texto in r.values():
             self.assertNotIn("nunca", texto.lower())
 
+    def test_ficha_nao_chama_de_livre_o_que_a_leitura_nao_conhece(self):
+        saida = self.node("""
+respostasRdap['domain/novo.com.br'] = [404, 'codigo-novo', null];
+respostasRdap['domain/vazio.com.br'] = [200, '', { objectClassName: 'domain' }];
+respostasRdap['domain/rodada.com.br'] = [404, 'release-process-running;date=2026-10-21T18:00:00Z', null];
+respostasRdap['domain/marca.com.br'] = [404, 'blocked-word-novo', null];
+(async () => {
+  const saida = {};
+  for (const nome of ['novo.com.br', 'vazio.com.br', 'rodada.com.br', 'marca.com.br']) {
+    const a = alvo();
+    await Ficha.conferir(nome, nome, a);
+    saida[nome] = a.innerHTML;
+  }
+  console.log(JSON.stringify(saida));
+})();
+""", agora="2026-10-16T15:00:00Z")
+        r = json.loads(saida)
+        for nome in ("novo.com.br", "vazio.com.br"):
+            self.assertIn('class="ficha-cartao ficha-desconhecido"', r[nome])
+            self.assertIn("Não deu para ler a situação", r[nome])
+            self.assertIn("Não trate como livre", r[nome])
+        self.assertIn("(código <code>codigo-novo</code>)", r["novo.com.br"])
+        self.assertIn("está na rodada de liberação", r["rodada.com.br"])
+        self.assertIn("O Registro.br recusa esse nome: ele é uma palavra bloqueada.", r["marca.com.br"])
+        for cartao in r.values():
+            self.assertNotIn("está livre agora", cartao)
+            self.assertNotIn("pedido em andamento", cartao)
+
+    def test_ficha_conta_os_candidatos_e_o_resumo_abre_o_travado(self):
+        saida = self.node("""
+const tickets = (n) => Array.from({ length: n }, (_, i) => ({ type: 'ticket', identifier: String(5 + 2 * i) }));
+const pedidos = (n) => ({ objectClassName: 'domain', status: ['pending create'], publicIds: tickets(n) });
+respostasRdap['domain/dois.com.br'] = [200, 'release-process-running;date=2026-10-21T18:00:00Z', pedidos(2)];
+respostasRdap['domain/um.com.br'] = [200, 'release-process-running;date=2026-10-21T18:00:00Z', pedidos(1)];
+respostasRdap['domain/leilao.com.br'] = [200, 'competitive-release-process-closed;date=2026-09-16T18:00:00Z', pedidos(3)];
+respostasRdap['domain/travado.com.br'] = [200, 'release-process-waiting', { objectClassName: 'domain' }];
+// o dialogo do resumo: cada seletor vira um elemento a parte
+const el = () => { const filhos = {}; return { dataset: {}, textContent: '', innerHTML: '', href: '', scrollTop: 0, open: false,
+  filhos, setAttribute() {}, addEventListener() {}, showModal() { this.open = true; }, close() {},
+  querySelector(s) { return (filhos[s] = filhos[s] || el()); } }; };
+let dialogo = null;
+document.createElement = () => (dialogo = el());
+document.body = { appendChild() {} };
+const assentar = async () => { for (let i = 0; i < 30; i += 1) await new Promise((r) => setImmediate(r)); };
+(async () => {
+  const cartoes = {};
+  for (const nome of ['dois.com.br', 'um.com.br', 'leilao.com.br']) {
+    const a = alvo();
+    await Ficha.conferir(nome, nome, a);
+    cartoes[nome] = a.innerHTML;
+  }
+  const resumos = {};
+  for (const nome of ['travado.com.br', 'dois.com.br', 'leilao.com.br']) {
+    await Ficha.abrir(nome);
+    await assentar();
+    const situacao = dialogo.filhos['#ficha-dialogo-situacao'];
+    resumos[nome] = [situacao.dataset.tipo, situacao.textContent, dialogo.filhos['.ficha-dialogo-rolagem'].innerHTML];
+  }
+  console.log(JSON.stringify({ cartoes, resumos }));
+})();
+""")
+        r = json.loads(saida)
+        # sem o indice das passagens nao se sabe se e elegivel: o cartao ja nasce sem afirmar trava nem leilao
+        self.assertIn("trava ou vai a leilão nesta rodada", r["cartoes"]["dois.com.br"])
+        self.assertIn("<strong>2 candidatos visíveis</strong>", r["cartoes"]["dois.com.br"])
+        self.assertNotIn("travou", r["cartoes"]["dois.com.br"])
+        # um ticket visivel ja sao dois candidatos (A2, R2): o mesmo cartao, no singular
+        self.assertIn("trava ou vai a leilão nesta rodada", r["cartoes"]["um.com.br"])
+        self.assertIn("<strong>1 candidato visível</strong>", r["cartoes"]["um.com.br"])
+        self.assertIn("e 3 se candidataram", r["cartoes"]["leilao.com.br"])
+        # o travado ganha o campo do indice (naUltima) sem escrever na Leitura, que vem congelada
+        self.assertEqual(r["resumos"]["travado.com.br"][0], "travado")
+        self.assertIn("próxima lista", r["resumos"]["travado.com.br"][1])
+        # sem o indice das passagens nao se sabe se e elegivel: nem trava nem leilao
+        self.assertEqual(r["resumos"]["dois.com.br"][:2],
+                         ["rodada", "Com dois candidatos, trava ou vai a leilão, conforme o nome seja elegível"])
+        self.assertIn("<dt>Candidatos visíveis</dt><dd>2</dd>", r["resumos"]["dois.com.br"][2])
+        self.assertIn("<dt>Candidatos visíveis</dt><dd>3</dd>", r["resumos"]["leilao.com.br"][2])
+
+    # O indice das passagens com a rodada de outubro marcada como elegivel ("3e")
+    # e o alvo com os blocos que historico() reescreve: o titulo, a trava, a
+    # volta e as acoes partem do HTML do cartao, como no navegador.
+    _ELEGIVEL = """
+outras = async (url) => {
+  if (String(url).endsWith('rodadas.json')) {
+    return { ok: true, json: async () => ({ fatias: 256, rodadas: ['2026-07-08', '2026-08-12', '2026-09-09', '2026-10-14'] }) };
+  }
+  if (String(url).includes('/passagens/')) {
+    return { ok: true, status: 200, json: async () => null,
+             text: async () => ['joia', 'disputada', 'leiloada', 'comum'].map((n) => n + '.com.br\\t'
+               + (n === 'comum' ? '1,2,3' : '0,1e,2,3e')).join('\\n') + '\\n' };
+  }
+  return { ok: false, status: 404, text: async () => '', json: async () => null };
+};
+const tickets = (n) => Array.from({ length: n }, (_, i) => ({ type: 'ticket', identifier: String(5 + 2 * i) }));
+const pedidos = (n) => ({ objectClassName: 'domain', status: ['pending create'], publicIds: tickets(n) });
+const doCartao = () => {
+  const b = {};
+  const a = { dataset: {}, innerHTML: '', blocos: b, querySelector(s) {
+    if (!b[s]) {
+      const classe = s.slice(1);
+      const achado = new RegExp(`<(\\\\w+) class="[^"]*\\\\b${classe}\\\\b[^"]*">(.*?)</\\\\1>`).exec(a.innerHTML);
+      if (!achado && !s.startsWith('.ficha-passagens')) return null;
+      b[s] = { innerHTML: achado ? achado[2] : '', removido: false, remove() { this.removido = true; } };
+    }
+    return b[s];
+  } };
+  return a;
+};
+const assentar = async () => { for (let i = 0; i < 30; i += 1) await new Promise((r) => setImmediate(r)); };
+"""
+
+    def test_elegivel_com_a_rodada_aberta(self):
+        """
+        fmm.com.br em 14/10/2026: elegivel, rodada aberta, sem dois candidatos.
+        A ficha dizia so "se so uma pessoa pedir, ela leva" e, no historico,
+        "Foi elegivel ao leilao em out/2026", no passado. O que muda com dois
+        pedidos (leilao, nao trava) so aparecia antes da abertura.
+        """
+        fim = "2026-10-21T18:00:00Z"
+        saida = self.node(self._ELEGIVEL + f"""
+respostasRdap['domain/joia.com.br'] = [404, 'release-process-running;date={fim}', null];
+respostasRdap['domain/comum.com.br'] = [404, 'release-process-running;date={fim}', null];
+respostasRdap['domain/leiloada.com.br'] = [200, 'competitive-release-process-running;date={fim}', pedidos(3)];
+const el = () => {{ const filhos = {{}}; return {{ dataset: {{}}, textContent: '', innerHTML: '', href: '', scrollTop: 0,
+  open: false, filhos, setAttribute() {{}}, addEventListener() {{}}, showModal() {{ this.open = true; }}, close() {{}},
+  querySelector(s) {{ return (filhos[s] = filhos[s] || el()); }} }}; }};
+let dialogo = null;
+document.createElement = () => (dialogo = el());
+document.body = {{ appendChild() {{}} }};
+(async () => {{
+  const saida = {{}};
+  for (const nome of ['joia.com.br', 'comum.com.br', 'leiloada.com.br']) {{
+    const a = doCartao();
+    await Ficha.conferir(nome, nome, a);
+    await assentar();
+    await Ficha.abrir(nome);
+    await assentar();
+    const situacao = dialogo.filhos['#ficha-dialogo-situacao'];
+    saida[nome] = {{ cartao: a.innerHTML, historico: a.blocos['.ficha-passagens'].innerHTML,
+                    dialogo: [situacao.dataset.tipo, situacao.textContent] }};
+  }}
+  console.log(JSON.stringify(saida));
+}})();
+""", agora="2026-10-16T15:00:00Z")
+        r = json.loads(saida)
+        joia = r["joia.com.br"]
+        self.assertIn("está na rodada de liberação", joia["cartao"])
+        self.assertIn("Se só uma pessoa pedir, ela leva pela anuidade.", joia["cartao"])
+        self.assertIn("Está na lista de <strong>elegíveis ao leilão</strong> desta rodada", joia["historico"])
+        self.assertIn("Se dois ou mais se candidatarem, o nome não trava: vai a leilão", joia["historico"])
+        # o passado so para as rodadas que ja foram
+        self.assertIn("Foi elegível ao leilão em ago/2026.", joia["historico"])
+        self.assertNotIn("out/2026.", joia["historico"])
+        self.assertEqual(joia["dialogo"], ["rodada", "Elegível: com dois candidatos, vai a leilão nesta rodada"])
+        # nome comum: nada de leilao; nome ja em leilao: o cartao explica, sem "elegivel"
+        self.assertNotIn("elegíveis ao leilão", r["comum.com.br"]["historico"])
+        self.assertEqual(r["comum.com.br"]["dialogo"], ["rodada", "Na rodada de liberação"])
+        self.assertNotIn("elegíveis ao leilão", r["leiloada.com.br"]["historico"])
+        self.assertNotIn("out/2026.", r["leiloada.com.br"]["historico"])
+
+    def test_elegivel_com_dois_candidatos_vai_a_leilao_no_titulo(self):
+        """
+        1box.com.br: elegivel, dois candidatos e o RDAP ainda sem virar leilao.
+        O corpo dizia "elegivel ao leilao nesta rodada" sob o titulo "travou
+        nesta rodada".
+        """
+        fim = "2026-10-21T18:00:00Z"
+        saida = self.node(self._ELEGIVEL + f"""
+respostasRdap['domain/disputada.com.br'] = [200, 'release-process-running;date={fim}', pedidos(2)];
+respostasRdap['domain/comum.com.br'] = [200, 'release-process-running;date={fim}', pedidos(2)];
+(async () => {{
+  const saida = {{}};
+  for (const nome of ['disputada.com.br', 'comum.com.br']) {{
+    const a = doCartao();
+    await Ficha.conferir(nome, nome, a);
+    await assentar();
+    saida[nome] = {{ titulo: a.querySelector('.ficha-titulo').innerHTML, trava: a.querySelector('.ficha-trava').innerHTML,
+                    acoes: a.querySelector('.ficha-acoes').innerHTML }};
+  }}
+  console.log(JSON.stringify(saida));
+}})();
+""")
+        r = json.loads(saida)
+        disputada = r["disputada.com.br"]
+        self.assertEqual(disputada["titulo"], "<code>disputada.com.br</code> vai a leilão nesta rodada")
+        self.assertIn("<strong>elegível ao leilão nesta rodada</strong>", disputada["trava"])
+        self.assertIn("Candidatar-se no Registro.br", disputada["acoes"])
+        # o nome comum com dois candidatos trava mesmo
+        self.assertEqual(r["comum.com.br"]["titulo"], "<code>comum.com.br</code> travou nesta rodada")
+        self.assertIn("Com dois ou mais, ninguém leva", r["comum.com.br"]["trava"])
+
+    def test_elegivel_sem_indice_nao_afirma_trava_nem_leilao(self):
+        """
+        Sem saber se o nome e elegivel nesta rodada (fatia das passagens que
+        nao baixou, ou a rodada ainda fora do indice, que e refeito a mao a
+        cada lista), a ficha dizia "travou nesta rodada" e "volta na rodada
+        de...", que so vale para quem nao e elegivel. Agora nao afirma nem
+        trava nem leilao, no cartao e no dialogo.
+        """
+        fim = "2026-10-21T18:00:00Z"
+        falhas = {
+            "fatia": """
+const antes = outras;
+outras = async (url) => (String(url).includes('/passagens/') && !String(url).endsWith('rodadas.json')
+  ? { ok: false, status: 500, text: async () => '', json: async () => null } : antes(url));
+""",
+            "rodada fora do indice": """
+const antes = outras;
+outras = async (url) => (String(url).endsWith('rodadas.json')
+  ? { ok: true, json: async () => ({ fatias: 256, rodadas: ['2026-07-08', '2026-08-12', '2026-09-09'] }) }
+  : antes(url));
+""",
+        }
+        for caso, falha in falhas.items():
+            with self.subTest(caso=caso):
+                saida = self.node(self._ELEGIVEL + falha + f"""
+respostasRdap['domain/disputada.com.br'] = [200, 'release-process-running;date={fim}', pedidos(2)];
+const el = () => {{ const filhos = {{}}; return {{ dataset: {{}}, textContent: '', innerHTML: '', href: '', scrollTop: 0,
+  open: false, filhos, setAttribute() {{}}, addEventListener() {{}}, showModal() {{ this.open = true; }}, close() {{}},
+  querySelector(s) {{ return (filhos[s] = filhos[s] || el()); }} }}; }};
+let dialogo = null;
+document.createElement = () => (dialogo = el());
+document.body = {{ appendChild() {{}} }};
+(async () => {{
+  const a = doCartao();
+  await Ficha.conferir('disputada.com.br', 'disputada.com.br', a);
+  await assentar();
+  await Ficha.abrir('disputada.com.br');
+  await assentar();
+  const situacao = dialogo.filhos['#ficha-dialogo-situacao'];
+  console.log(JSON.stringify({{ titulo: a.querySelector('.ficha-titulo').innerHTML,
+    trava: a.querySelector('.ficha-trava').innerHTML,
+    volta: a.querySelector('.ficha-volta') ? a.querySelector('.ficha-volta').removido : null,
+    historico: a.blocos['.ficha-passagens'].innerHTML, dialogo: [situacao.dataset.tipo, situacao.textContent] }}));
+}})();
+""")
+                r = json.loads(saida)
+                self.assertEqual(r["titulo"], "<code>disputada.com.br</code> trava ou vai a leilão nesta rodada")
+                self.assertIn("conforme seja elegível ao leilão nesta rodada", r["trava"])
+                self.assertNotIn("ninguém leva, e", r["trava"])
+                # sem o calendario do build o cartao nao tem a volta; se tiver, sai
+                self.assertIn(r["volta"], (True, None))
+                self.assertNotIn("em que ele trava", r["historico"])
+                self.assertNotIn("elegíveis ao leilão", r["historico"])
+                self.assertEqual(r["dialogo"][0], "rodada")
+                self.assertIn("trava ou vai a leilão, conforme o nome seja elegível", r["dialogo"][1])
+                self.assertNotIn("Travou", r["dialogo"][1])
+                self.assertNotIn("Elegível:", r["dialogo"][1])
+        # com o indice inteiro a resposta e sabida: o comum trava, o elegivel vai a leilao
+        saida = self.node(self._ELEGIVEL + f"""
+respostasRdap['domain/disputada.com.br'] = [200, 'release-process-running;date={fim}', pedidos(2)];
+respostasRdap['domain/comum.com.br'] = [200, 'release-process-running;date={fim}', pedidos(2)];
+const el = () => {{ const filhos = {{}}; return {{ dataset: {{}}, textContent: '', innerHTML: '', href: '', scrollTop: 0,
+  open: false, filhos, setAttribute() {{}}, addEventListener() {{}}, showModal() {{ this.open = true; }}, close() {{}},
+  querySelector(s) {{ return (filhos[s] = filhos[s] || el()); }} }}; }};
+let dialogo = null;
+document.createElement = () => (dialogo = el());
+document.body = {{ appendChild() {{}} }};
+(async () => {{
+  const saida = {{}};
+  for (const nome of ['disputada.com.br', 'comum.com.br']) {{
+    await Ficha.abrir(nome);
+    await assentar();
+    const situacao = dialogo.filhos['#ficha-dialogo-situacao'];
+    saida[nome] = [situacao.dataset.tipo, situacao.textContent];
+  }}
+  console.log(JSON.stringify(saida));
+}})();
+""")
+        r = json.loads(saida)
+        self.assertEqual(r["disputada.com.br"], ["leilao", "Elegível: vai a leilão nesta rodada"])
+        self.assertEqual(r["comum.com.br"], ["travou", "Travou nesta rodada"])
+
+    def test_leilao_com_a_rodada_aberta_oferece_a_candidatura(self):
+        """
+        cnd.com.br em 14/10/2026: em leilao com a rodada aberta. A ficha dizia
+        "so da lance quem se candidatou ate o fim da rodada" e so levava ao
+        painel, que pede ticket. Fechada a rodada, fica so o painel.
+        """
+        from datetime import datetime, timedelta, timezone
+        agora = datetime.now(timezone.utc).replace(microsecond=0)
+        aberta = (agora + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fechada = (agora - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        saida = self.node(f"""
+const tickets = (n) => Array.from({{ length: n }}, (_, i) => ({{ type: 'ticket', identifier: String(5 + 2 * i) }}));
+const pedidos = (n) => ({{ objectClassName: 'domain', status: ['pending create'], publicIds: tickets(n) }});
+respostasRdap['domain/aberta.com.br'] = [200, 'competitive-release-process-running;date={aberta}', pedidos(4)];
+respostasRdap['domain/fechada.com.br'] = [200, 'competitive-release-process-closed;date={fechada}', pedidos(4)];
+(async () => {{
+  const saida = {{}};
+  for (const nome of ['aberta.com.br', 'fechada.com.br']) {{
+    const a = alvo();
+    await Ficha.conferir(nome, nome, a);
+    saida[nome] = a.innerHTML;
+  }}
+  console.log(JSON.stringify(saida));
+}})();
+""")
+        r = json.loads(saida)
+        aberta_ = r["aberta.com.br"]
+        self.assertIn("está em leilão", aberta_)
+        self.assertIn("Só dá lance quem se candidatar até o fim da rodada, <strong>", aberta_)
+        self.assertIn("e 4 já se candidataram", aberta_)
+        acoes = re.search(r'<div class="ficha-acoes">(.*?)</div>', aberta_, re.S).group(1)
+        self.assertRegex(acoes, r'^<a class="botao-link primario" href="https://registro\.br/[^"]*aberta\.com\.br"'
+                                r'[^>]*>Candidatar-se no Registro\.br</a>')
+        self.assertIn('<a class="botao-link" href="https://registro.br/painel/dominios/processo-competitivo/"', acoes)
+        fechada_ = r["fechada.com.br"]
+        self.assertIn("Só dá lance quem se candidatou até o fim da rodada, e 4 se candidataram.", fechada_)
+        self.assertNotIn("Candidatar-se", fechada_)
+        self.assertIn('<a class="botao-link primario" href="https://registro.br/painel/dominios/processo-competitivo/"',
+                      fechada_)
+
+    def test_historico_nao_conta_a_rodada_aberta_como_trava(self):
+        """
+        14/10/2026: um nome em jul, ago, set e out, com a rodada de outubro
+        aberta, saia "jul/2026 a out/2026 (4 rodadas seguidas: travou)".
+        Outubro ainda nao teve desfecho: sai da passagem e e dito a parte (na
+        lista, aberta ou em leilao). Fechada a rodada com o nome travado
+        (status 5), ela volta a contar. O calendario so vai ate outubro: a
+        ultima rodada aberta e a de outubro em qualquer dia depois de 14/10.
+        """
+        fim = "2026-10-21T18:00:00Z"
+        saida = self.node(f"""
+document.querySelector = (s) => (s === '#p-calendario'
+  ? {{ textContent: JSON.stringify({{ aberturas: ['2026-07-08', '2026-08-12', '2026-09-09', '2026-10-14'] }}) }} : null);
+(0, eval)(fs.readFileSync('site_modelo/ficha.js', 'utf8'));
+outras = async (url) => {{
+  if (String(url).endsWith('rodadas.json')) {{
+    return {{ ok: true, json: async () => ({{ fatias: 256, rodadas: ['2026-07-08', '2026-08-12', '2026-09-09', '2026-10-14'] }}) }};
+  }}
+  if (String(url).includes('/passagens/')) {{
+    return {{ ok: true, status: 200, json: async () => null,
+             text: async () => ['aberta', 'agendada', 'leiloada', 'travada', 'voltou'].map((n) => n + '.com.br\\t'
+               + (n === 'voltou' ? '0,3' : '0,1,2,3e')).join('\\n') + '\\n' }};
+  }}
+  return {{ ok: false, status: 404, text: async () => '', json: async () => null }};
+}};
+const tickets = (n) => Array.from({{ length: n }}, (_, i) => ({{ type: 'ticket', identifier: String(5 + 2 * i) }}));
+const pedidos = (n) => ({{ objectClassName: 'domain', status: ['pending create'], publicIds: tickets(n) }});
+respostasRdap['domain/aberta.com.br'] = [404, 'release-process-running;date={fim}', null];
+respostasRdap['domain/voltou.com.br'] = [404, 'release-process-running;date={fim}', null];
+respostasRdap['domain/agendada.com.br'] = [200, 'release-process-scheduled;date=2026-10-14T18:00:00Z', {{ objectClassName: 'domain' }}];
+respostasRdap['domain/leiloada.com.br'] = [200, 'competitive-release-process-running;date={fim}', pedidos(3)];
+respostasRdap['domain/travada.com.br'] = [200, 'release-process-waiting', {{ objectClassName: 'domain' }}];
+const comBlocos = () => {{ const b = {{}}; return {{ dataset: {{}}, innerHTML: '',
+  querySelector: (s) => (b[s] = b[s] || {{ innerHTML: '' }}), blocos: b }}; }};
+(async () => {{
+  const saida = {{}};
+  for (const nome of ['aberta.com.br', 'agendada.com.br', 'leiloada.com.br', 'travada.com.br', 'voltou.com.br']) {{
+    const a = comBlocos();
+    await Ficha.conferir(nome, nome, a);
+    for (let i = 0; i < 30; i += 1) await new Promise((r) => setImmediate(r));
+    saida[nome] = a.blocos['.ficha-passagens'].innerHTML;
+  }}
+  console.log(JSON.stringify(saida));
+}})();
+""")
+        r = json.loads(saida)
+        tres = "jul/2026 a set/2026 (3 rodadas seguidas: travou); "
+        self.assertIn(tres + "na rodada de outubro, aberta até 21/10.", r["aberta.com.br"])
+        self.assertIn("Esteve em 4 das 4 listas", r["aberta.com.br"])
+        self.assertIn(tres + "na rodada de outubro, que abre em 14/10.", r["agendada.com.br"])
+        self.assertIn(tres + "na rodada de outubro, em leilão.", r["leiloada.com.br"])
+        for nome in ("aberta.com.br", "agendada.com.br", "leiloada.com.br", "voltou.com.br"):
+            self.assertNotIn("out/2026 (", r[nome])
+            self.assertNotIn("4 rodadas seguidas", r[nome])
+        # fechada a rodada, o status 5 diz que outubro travou: conta
+        self.assertIn("jul/2026 a out/2026 (4 rodadas seguidas: travou)", r["travada.com.br"])
+        # outubro e outra passagem (jul e out): o titulo segue contando as duas
+        self.assertIn("<h3>Já voltou ao mercado antes</h3>", r["voltou.com.br"])
+        self.assertIn("jul/2026; na rodada de outubro, aberta até 21/10.", r["voltou.com.br"])
+
+    def test_rdap_fora_do_ar_mostra_a_leitura_do_site(self):
+        """
+        14/10/2026: com o RDAP fora do ar, a ficha (pagina e dialogo) dizia so
+        "Nao deu para consultar agora: o Registro.br nao respondeu." e
+        ignorava a leitura que o dados.json ja tem, com a hora. Agora mostra a
+        leitura com as frases da ficha e o erro vira nota; sem leitura (nome
+        fora do instantaneo, ou nao verificado), o erro de antes. O dados.json
+        so e baixado na falha.
+        """
+        saida = self.node("""
+const lida = Date.UTC(2026, 9, 14, 23, 31) / 1000;     // 14/10/2026, 20h31 em Brasilia
+outras = async (url) => {
+  if (String(url) === '/dados.json') {
+    return { ok: true, json: async () => ({
+      status: ['LIBERACAO_LIVRE', 'LIBERACAO_DISPUTADA', 'COMPETITIVO', 'LIVRE', 'REGISTRADO',
+               'AGUARDANDO_LIBERACAO', 'INDISPONIVEL', 'LIVRE_COM_TICKET'],
+      itens: [
+        ['lido.com.br', 0, 0, 80, 0, [], 0, 0, lida, 2],
+        ['disputado.com.br', 1, 3, 80, 0, [], 0, 0, lida, 0],
+        ['elegivel.com.br', 1, 2, 80, 1, [], 0, 0, lida, 0],
+        ['emleilao.com.br', 0, 0, 80, 1, [], 0, 1, lida, 1],
+        ['registrado.com.br', 4, 0, 80, 0, [], 0, 0, Date.UTC(2026, 9, 13, 12, 0) / 1000, 3],
+        ['semleitura.com.br', -1, null, 80, 0, [], 0, 0, 0, -1],
+      ],
+      // a lista oficial dos elegiveis: com ela, o 0 da coluna e nome comum
+      elegiveis: { nomes: ['elegivel.com.br', 'emleilao.com.br'] } }) };
+  }
+  return { ok: false, status: 404, text: async () => '', json: async () => null };
+};
+// 'falha': o fetch do RDAP rejeita, como sem rede; 'limite': 429; 'ok': o RDAP falso
+let modo = 'ok';
+globalThis.fetch = async (url) => {
+  if (ehRdap(url)) {
+    if (modo === 'ok') return rdap(url);
+    if (modo === 'limite') return { status: 429, ok: false, headers: { get: () => null }, json: async () => null };
+    throw new TypeError('Failed to fetch');
+  }
+  urls.push(String(url));
+  return outras(url);
+};
+const el = () => { const filhos = {}; return { dataset: {}, textContent: '', innerHTML: '', href: '', scrollTop: 0,
+  open: false, filhos, setAttribute() {}, addEventListener() {}, showModal() { this.open = true; }, close() {},
+  querySelector(s) { return (filhos[s] = filhos[s] || el()); } }; };
+let dialogo = null;
+document.createElement = () => (dialogo = el());
+document.body = { appendChild() {} };
+const assentar = async () => { for (let i = 0; i < 30; i += 1) await new Promise((r) => setImmediate(r)); };
+// a pagina /quando-volta/?d=<nome>: o ficha.js de novo, com o formulario na pagina
+const pagina = async (nome) => {
+  const resultado = { dataset: {}, innerHTML: '', classList: { add() {} } };
+  const elementos = { '#ficha-resultado': resultado, '#ficha-nome': { value: '' },
+    '#ficha-form': { addEventListener() {}, closest: () => ({ scrollIntoView() {} }) } };
+  document.querySelector = (s) => elementos[s] || null;
+  document.documentElement = { classList: { add() {}, remove() {} } };
+  location.search = '?d=' + nome;
+  (0, eval)(fs.readFileSync('site_modelo/ficha.js', 'utf8'));
+  await assentar();
+  return resultado.innerHTML;
+};
+(async () => {
+  const saida = { dialogo: {}, pagina: {} };
+  await Ficha.abrir('ok.com.br');
+  await assentar();
+  saida.okBaixou = urls.filter((u) => u === '/dados.json').length;
+  modo = 'falha';
+  for (const nome of ['lido.com.br', 'disputado.com.br', 'elegivel.com.br', 'emleilao.com.br',
+                      'registrado.com.br', 'semleitura.com.br', 'fora.com.br']) {
+    await Ficha.abrir(nome);
+    await assentar();
+    saida.dialogo[nome] = dialogo.filhos['.ficha-dialogo-rolagem'].innerHTML;
+  }
+  for (const nome of ['lido.com.br', 'fora.com.br']) saida.pagina[nome] = await pagina(nome);
+  modo = 'limite';
+  saida.limite = await pagina('disputado.com.br');
+  saida.dadosBaixados = urls.filter((u) => u === '/dados.json').length;
+  console.log(JSON.stringify(saida));
+})();
+""")
+        r = json.loads(saida)
+        self.assertEqual(r["okBaixou"], 0)            # com o RDAP no ar, nada de dados.json
+        nota = ('<p class="ficha-nota">Não deu para consultar agora: o Registro.br não respondeu. '
+                'A situação pode ter mudado depois dessa leitura.</p>')
+        erro = '<p class="ficha-erro">Não deu para consultar agora: o Registro.br não respondeu.</p>'
+        leitura = "<p>Leitura do Liberados de 14/10 às 20h31: "
+        d = r["dialogo"]
+        self.assertEqual(d["lido.com.br"], leitura + "<strong>Na rodada de liberação</strong>, "
+                         "nenhum candidato visível.</p>" + nota)
+        self.assertIn(leitura + "<strong>Travou nesta rodada</strong>, 3 candidatos visíveis.</p>",
+                      d["disputado.com.br"])
+        # elegivel com dois candidatos vai a leilao; a lista oficial de leiloes manda sobre a leitura
+        self.assertIn(leitura + "<strong>Elegível: vai a leilão nesta rodada</strong>, 2 candidatos visíveis.</p>",
+                      d["elegivel.com.br"])
+        self.assertIn(leitura + "<strong>Em leilão</strong>.</p>", d["emleilao.com.br"])
+        self.assertIn("<p>Leitura do Liberados de 13/10 às 9h: <strong>Tem dono</strong>.</p>",
+                      d["registrado.com.br"])
+        for nome in ("semleitura.com.br", "fora.com.br"):
+            self.assertEqual(d[nome], erro)
+        self.assertEqual(r["pagina"]["lido.com.br"], d["lido.com.br"])
+        self.assertEqual(r["pagina"]["fora.com.br"], erro)
+        # no limite de consultas a mensagem do bloqueio vira a nota, sem o prefixo
+        self.assertIn(leitura + "<strong>Travou nesta rodada</strong>", r["limite"])
+        self.assertIn('<p class="ficha-nota">Não deu para conferir agora; tente de novo em 5 min. '
+                      'A situação pode ter mudado depois dessa leitura.</p>', r["limite"])
+        self.assertNotIn("ficha-erro", r["limite"])
+        # um download por instancia da ficha: o dialogo e cada pagina recarregada
+        self.assertEqual(r["dadosBaixados"], 4)
+        # a ficha (script classico) repete os indices do JSON compacto da lista (modulo)
+        self.assertEqual(_js("return ['D', 'SS', 'C', 'N', 'E', 'M', 'MK', 'EL', 'VF', 'NAO_VERIFICADO'].map((n) => L[n]);"),
+                         [0, 1, 2, 3, 4, 5, 6, 7, 8, -1])
+
     def test_bloqueio_para_a_fila(self):
-        # depois de um 429, disputa.js bloqueia por 5 min: os nomes que faltam nao sao consultados
+        # depois de um 429, rdap.js bloqueia por 5 min: os nomes que faltam nao sao consultados
         saida = self.node("""
 (async () => {
   let n = 0;
@@ -4498,8 +6431,1468 @@ const comBlocos = () => { const b = {}; return { dataset: {}, innerHTML: '',
     def test_portas(self):
         from garimpo.web import paginas
         self.assertIn("/seu-nome/", dict(paginas.CAMINHOS_RODAPE))     # em toda pagina
-        ramos = open(os.path.join(self.RAIZ, "garimpo", "web", "ramos.py"), encoding="utf-8").read()
-        self.assertIn('href="/seu-nome/"', ramos)
+
+
+class TestFilaDoRdap(unittest.TestCase):
+    """A fila unica do RDAP (criarConsulta, em web/rdap.js), com relogio falso: uma consulta por
+    vez no site inteiro, 2,5 s entre o fim de uma e o comeco da outra, e o bloqueio de 5 min
+    depois do limite (429 ou o cabecalho que vem com 200). O adaptador do fetch fica a parte."""
+
+    RAIZ = os.path.dirname(os.path.abspath(__file__))
+
+    def node(self, roteiro):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        # `t` e o relogio; cada pedido dura `DURA` ms.
+        # rede(caminho) -> [status, {cabecalhos}, json] e o fetch falso do adaptador.
+        preparo = f"""
+const R = require({json.dumps(os.path.join(self.RAIZ, 'web', 'rdap.js'))});
+let t = Date.parse('2026-10-24T12:00:00Z');
+const DURA = 300;
+const pedidos = [];
+let rede = () => [404, {{}}, null];
+const fetchFalso = async (url) => {{
+  const caminho = String(url).slice('https://rdap.registro.br/'.length);
+  pedidos.push([caminho, t]);
+  t += DURA;
+  const [status, cab, json] = rede(caminho);
+  return {{ status, ok: status >= 200 && status < 300, json: async () => json,
+           headers: {{ get: (h) => (cab || {{}})[h] || null }} }};
+}};
+const guardado = {{ v: null }};
+const memoria = {{ ler: () => guardado.v, gravar: (v) => {{ guardado.v = v; }} }};
+const nova = () => R.criarConsulta({{ pedir: R.adaptadorFetch(fetchFalso), agora: () => t,
+  esperar, memoria }});
+// a pausa da fila avanca o relogio na hora; espera longa (o fim do bloqueio) so com avancar(ms)
+const timers = [];
+function esperar(ms) {{
+  if (ms <= R.PAUSA) {{ t += Math.max(0, ms); return Promise.resolve(); }}
+  return new Promise((pronto) => timers.push([t + ms, pronto]));
+}}
+const avancar = async (ms) => {{
+  t += ms;
+  for (const x of timers.splice(0)) if (x[0] <= t) x[1](); else timers.push(x);
+  await new Promise((r) => setImmediate(r));
+}};
+const erro = (p) => p.then(() => null, (e) => e.message);
+(async () => {{
+"""
+        p = subprocess.run([node, "-e", preparo + roteiro + "\n})();"], capture_output=True, text=True)
+        if p.returncode:
+            self.fail(p.stderr)
+        return json.loads(p.stdout)
+
+    def test_uma_por_vez_com_a_pausa_entre_telas_diferentes(self):
+        # a ficha, a lista e o painel pedindo ao mesmo tempo: a primeira sai na hora, as outras
+        # esperam a vez, e a pausa conta do fim da anterior, uma vez so (nem 0 nem 5 s)
+        r = self.node("""
+const c = nova();
+const t0 = t;
+const lidos = await Promise.all([c.estado('a.com.br'), c.estado('b.com.br'), c.buscar('domain/c.com.br?ticket=1')]);
+process.stdout.write(JSON.stringify({ pedidos: pedidos.map(([p, q]) => [p, q - t0]), tipo: lidos[0].tipo, pausa: R.PAUSA }));
+""")
+        self.assertEqual(r["pausa"], 2500)
+        self.assertEqual(r["pedidos"], [["domain/a.com.br", 0], ["domain/b.com.br", 2800],
+                                        ["domain/c.com.br?ticket=1", 5600]])
+        self.assertEqual(r["tipo"], "livre")
+
+    def test_pedido_depois_da_pausa_nao_espera(self):
+        r = self.node("""
+const c = nova();
+await c.estado('a.com.br');
+t += 10000;                       // a pessoa leu a ficha por 10 s
+const antes = t;
+await c.estado('b.com.br');
+process.stdout.write(JSON.stringify(pedidos[1][1] - antes));
+""")
+        self.assertEqual(r, 0)
+
+    def test_limite_com_200_bloqueia_5_min_e_a_fila_inteira(self):
+        # no limite o RDAP responde 200 com o objeto cortado e o cabecalho (visto em 12/10/2026)
+        r = self.node("""
+rede = (c) => (c === 'domain/a.com.br'
+  ? [200, { 'nicbr-rate-limit-exceeded': '1' }, { objectClassName: 'domain', status: ['active'] }]
+  : [404, {}, null]);
+const c = nova();
+const avisos = [];
+const repintar = () => avisos.push(t);
+const e = await Promise.all([erro(c.estado('a.com.br')), erro(c.estado('b.com.br'))]);
+const bloqueado = c.bloqueado();
+const restante = c.restanteBloqueio();
+c.quandoLiberar(repintar); c.quandoLiberar(repintar);    // duas telas pedindo a mesma funcao
+const durante = await erro(c.estado('c.com.br'));
+const recarregada = nova().bloqueado();                   // F5: o bloqueio sobrevive na aba
+await avancar(5 * 60 * 1000 + 200);
+const depois = await erro(c.estado('d.com.br'));
+process.stdout.write(JSON.stringify({ e, bloqueado, restante, durante, recarregada, depois,
+  avisos: avisos.length, pedidos: pedidos.map(([p]) => p) }));
+""")
+        msg = "Não deu para conferir agora; tente de novo em 5 min."
+        self.assertEqual(r["e"], [msg, msg])
+        self.assertTrue(r["bloqueado"])
+        self.assertEqual(r["restante"], 5 * 60 * 1000)
+        self.assertEqual(r["durante"], msg)
+        self.assertTrue(r["recarregada"])
+        self.assertIsNone(r["depois"])
+        self.assertEqual(r["avisos"], 1)
+        # b estava na fila quando o limite chegou: nunca saiu; d saiu depois dos 5 min
+        self.assertEqual(r["pedidos"], ["domain/a.com.br", "domain/d.com.br"])
+
+    def test_429_no_entity_nao_bloqueia_o_domain(self):
+        r = self.node("""
+rede = (c) => (c.startsWith('entity/') ? [429, {}, null] : [404, {}, null]);
+const c = nova();
+const e = await erro(c.buscar('entity/11111111000111'));
+const depois = await erro(c.estado('a.com.br'));
+process.stdout.write(JSON.stringify({ e, bloqueado: c.bloqueado(), depois }));
+""")
+        self.assertEqual(r["e"], "limite de consultas do Registro.br atingido; espere alguns minutos")
+        self.assertFalse(r["bloqueado"])
+        self.assertIsNone(r["depois"])
+
+    def test_erro_do_registro_br_e_sem_rede_nao_param_a_fila(self):
+        r = self.node("""
+let n = 0;
+rede = () => { n += 1; if (n === 1) throw new TypeError('Failed to fetch'); return n === 2 ? [500, {}, null] : [404, {}, null]; };
+const c = nova();
+const e = await Promise.all([erro(c.estado('a.com.br')), erro(c.estado('b.com.br')), erro(c.estado('c.com.br'))]);
+process.stdout.write(JSON.stringify({ e, bloqueado: c.bloqueado(), n: pedidos.length }));
+""")
+        self.assertEqual(r["e"], ["o Registro.br não respondeu", "o Registro.br respondeu 500", None])
+        self.assertFalse(r["bloqueado"])
+        self.assertEqual(r["n"], 3)
+
+    def test_quem_chama_nao_tem_pausa_nem_relogio_proprio(self):
+        """A pausa mora so no rdap.js: pausa empilhada no chamador dobrava a espera."""
+        for arquivo in ("web/disputa.js", "site_modelo/ficha.js", "site_modelo/seu-nome.js",
+                        "site_modelo/lista/conferencia.js", "site_modelo/acervo.js", "site_modelo/letra.js"):
+            caminho = os.path.join(self.RAIZ, arquivo)
+            if not os.path.exists(caminho):      # o acervo nao vai a toda copia do motor
+                continue
+            js = open(caminho, encoding="utf-8").read()
+            with self.subTest(arquivo=arquivo):
+                self.assertNotRegex(js, r"PAUSA\w* = \d")
+                self.assertNotIn("restanteBloqueio() + 200", js)
+
+
+class TestLeituraDoRdap(unittest.TestCase):
+    """Rdap.ler (web/rdap.js): a leitura unica de /domain/<nome>, pela interface.
+
+    A ficha, a conferencia da lista, o painel de quem disputa e o quadro das
+    letras partem dela. Cada caso diz de onde veio: `medido` (forma vista numa
+    resposta, com a data) ou `sintetizado` (montado da tabela de codigos da
+    busca oficial ou de combinacao nunca vista)."""
+
+    RAIZ = os.path.dirname(os.path.abspath(__file__))
+    AGORA = "2026-10-12T15:30:00Z"
+    FIM = "2026-10-21T18:00:00Z"
+    VAZIO = {"objectClassName": "domain", "handle": "x.com.br", "ldhName": "x.com.br"}
+    TICKETS = [{"type": "ticket", "identifier": "32200009"}, {"type": "ticket", "identifier": "32200002"}]
+    DOIS = {**VAZIO, "status": ["pending create"], "publicIds": TICKETS}
+    TITULAR = {"roles": ["registrant"], "handle": "ABCDE12", "legalRepresentative": "Representante Que Ninguem Le",
+               "publicIds": [{"type": "cpf", "identifier": "123.***.***-00"}],
+               "vcardArray": ["vcard", [["version", {}, "text", "4.0"], ["fn", {}, "text", "Empresa Exemplo Ltda"],
+                                        ["email", {}, "text", "contato@exemplo.com.br"],
+                                        ["adr", {}, "text", ["", "", "Rua Que Ninguem Le, 10"]]]]}
+
+    @staticmethod
+    def _eventos(**datas):
+        return [{"eventAction": acao.replace("_", " "), "eventDate": quando} for acao, quando in datas.items()]
+
+    ATIVO = {**VAZIO, "status": ["active"], "entities": [TITULAR],
+             "events": _eventos(registration="2019-03-02T12:00:00Z", expiration="2027-03-02T12:00:00Z",
+                                last_changed="2026-03-01T10:00:00Z")}
+    VENCIDO = {**VAZIO, "status": ["active"],
+               "events": _eventos(registration="2019-03-02T12:00:00Z", expiration="2026-09-02T12:00:00Z")}
+    CONGELADO = {**VAZIO, "status": ["inactive"],
+                 "events": _eventos(registration="2019-03-02T12:00:00Z", expiration="2026-06-02T12:00:00Z")}
+    PEDIDO = {**VAZIO, "entities": [TITULAR], "events": _eventos(registration="2026-10-01T12:00:00Z")}
+
+    # (origem, status, Nicbr-Resource, json, nome como a pessoa escreve) -> (tipo, nome na lista, candidatos)
+    CASOS = [
+        ("medido em 12/10/2026: o 404 de nome livre vem sem cabecalho", 404, "", None, "",
+         ("livre", "LIVRE", 0)),
+        ("medido em 12/10/2026", 200, "release-process-scheduled;date=2026-10-14T18:00:00Z", VAZIO, "",
+         ("agendado", None, 0)),
+        ("medido em 10/09/2026: nome na rodada vem `pending create`, sem eventos", 200,
+         f"release-process-running;date={FIM}", {**VAZIO, "status": ["pending create"]}, "",
+         ("rodada", "LIBERACAO_LIVRE", 0)),
+        ("sintetizado", 200, f"release-process-running;date={FIM}", VAZIO, "", ("rodada", "LIBERACAO_LIVRE", 0)),
+        ("medido em 10/09/2026", 200, f"release-process-running;date={FIM}", DOIS, "",
+         ("rodada", "LIBERACAO_DISPUTADA", 2)),
+        ("medido em 16/09/2026", 200, "release-process-waiting", VAZIO, "",
+         ("travado", "AGUARDANDO_LIBERACAO", 0)),
+        ("medido em 10/09/2026", 200, f"competitive-release-process-running;date={FIM}", DOIS, "",
+         ("leilao", "COMPETITIVO", 2)),
+        ("medido em 16/09/2026", 200, f"competitive-release-process-closed;date={FIM}", DOIS, "",
+         ("leilao", "COMPETITIVO", 2)),
+        ("medido em 11/10/2026", 200, "reserved-cg", VAZIO, "", ("reservado", "INDISPONIVEL", 0)),
+        ("medido em 12/10/2026", 200, "blocked-word-ugly", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("medido em 01/10/2026: pedido nao pago, um ticket", 200, "", PEDIDO, "",
+         ("pendente", "LIVRE_COM_TICKET", 1)),
+        ("medido em 04/10/2026: pedido nao pago, dois tickets", 200, "", DOIS, "",
+         ("pendente", "LIVRE_COM_TICKET", 2)),
+        ("medido em 01/10/2026: nome pago tem `active` e `expiration`", 200, "", ATIVO, "",
+         ("registrado", "REGISTRADO", 0)),
+        ("sintetizado", 200, "", VENCIDO, "", ("vencido", "REGISTRADO", 0)),
+        ("sintetizado", 200, "", CONGELADO, "", ("congelado", "REGISTRADO", 0)),
+        ("sintetizado: status da extensao do NIC.br", 200, "",
+         {**VAZIO, "status": ["nicbr inactive court order"], "events": _eventos(registration="2019-03-02T12:00:00Z")}, "",
+         ("decisao", "REGISTRADO", 0)),
+        ("sintetizado: status da extensao do NIC.br", 200, "", {**ATIVO, "status": ["nicbr inactive CG"]}, "",
+         ("decisao", "REGISTRADO", 0)),
+        ("sintetizado: a extensao mostra `status` como texto, nao lista", 200, "", {**ATIVO, "status": "active"}, "",
+         ("registrado", "REGISTRADO", 0)),
+        ("sintetizado: sem vencimento, `active` basta", 200, "",
+         {**VAZIO, "status": ["active"], "events": _eventos(registration="2026-10-01T12:00:00Z")}, "",
+         ("registrado", "REGISTRADO", 0)),
+        ("sintetizado: data que nao e data", 200, "",
+         {**VAZIO, "status": ["active"], "events": _eventos(registration="ontem", expiration="nunca")}, "",
+         ("registrado", "REGISTRADO", 0)),
+        ("sintetizado: `pending create` e pedido mesmo com vencimento", 200, "", {**ATIVO, "status": ["pending create"]}, "",
+         ("pendente", "LIVRE_COM_TICKET", 1)),
+        # a regra dos 2 a 26 caracteres so entra quando quem chama diz o nome
+        ("medido em 15/09/2026 e 12/10/2026: nome fora da regra responde 404 sem cabecalho, como um nome livre",
+         404, "", None, "a.com.br", ("invalido", "INDISPONIVEL", 0)),
+        ("medido em 12/10/2026", 404, "", None, "ab.com.br", ("livre", "LIVRE", 0)),
+        # o codigo vale com 404: nome em processo ou recusado nao esta livre
+        ("sintetizado: 404 com codigo nunca foi visto", 404, f"release-process-running;date={FIM}", None, "",
+         ("rodada", "LIBERACAO_LIVRE", 0)),
+        ("sintetizado", 404, "release-process-scheduled;date=2026-10-14T18:00:00Z", None, "", ("agendado", None, 0)),
+        ("sintetizado", 404, "release-process-waiting", None, "", ("travado", "AGUARDANDO_LIBERACAO", 0)),
+        ("sintetizado", 404, "reserved-cg", None, "", ("reservado", "INDISPONIVEL", 0)),
+        ("sintetizado", 404, "blocked-word-trademark", {}, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 404, "competitive-release-finished-running", None, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 404, f"competitive-release-process-running;date={FIM}", None, "", ("leilao", "COMPETITIVO", 0)),
+        # o resto da tabela oficial
+        ("sintetizado", 200, f"competitive-release-paused-running;date={FIM}", DOIS, "", ("leilao", "COMPETITIVO", 2)),
+        ("sintetizado", 200, "document-check", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, "release-process-reserved", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, "reserved-court-order", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, "reserved-am-fm", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, "reserved-edu;fqdn=x.br", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, "blocked-word-cg", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, "blocked-word-court-order", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, "blocked-word-inpi;inpi=123", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, "forbidden", VAZIO, "", ("desconhecido", None, 0)),
+        # codigo novo de familia conhecida
+        ("sintetizado", 200, "blocked-word-novo", VAZIO, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 404, "reserved-novo", None, "", ("recusado", "INDISPONIVEL", 0)),
+        ("sintetizado", 200, f"competitive-release-paused-closed;date={FIM}", DOIS, "", ("leilao", "COMPETITIVO", 2)),
+        ("sintetizado: rodada fechada nao esta na tabela oficial", 200, f"release-process-closed;date={FIM}", DOIS, "",
+         ("desconhecido", None, 0)),
+        ("sintetizado", 200, "competitive-release-novo", VAZIO, "", ("desconhecido", None, 0)),
+        # codigo que ninguem conhece: nao decide, mas tira a certeza do 404 e do objeto vazio
+        ("sintetizado", 404, "codigo-novo", None, "", ("desconhecido", None, 0)),
+        ("sintetizado: nome de propriedade de Object", 404, "constructor", None, "", ("desconhecido", None, 0)),
+        ("sintetizado", 200, "codigo-novo", VAZIO, "", ("desconhecido", None, 0)),
+        ("sintetizado", 200, "codigo-novo", ATIVO, "", ("registrado", "REGISTRADO", 0)),
+        # so a falta do cabecalho separa o pedido comum do pedido de um nome em rodada: com codigo novo, nao e pedido
+        ("sintetizado", 200, "codigo-novo", DOIS, "", ("desconhecido", None, 0)),
+        ("sintetizado", 200, "codigo-novo", PEDIDO, "", ("desconhecido", None, 0)),
+        # resposta sem indicio de nada nunca e pedido pendente: reservado e agendado
+        # respondem 200 com o objeto vazio (medido em 11/10 e 12/10/2026)
+        ("sintetizado", 200, "", VAZIO, "", ("desconhecido", None, 0)),
+        ("sintetizado", 200, "", {}, "", ("desconhecido", None, 0)),
+        ("sintetizado", 200, "", None, "", ("desconhecido", None, 0)),
+        ("sintetizado", 200, "", {"objectClassName": "entity", "handle": "ABCDE12"}, "", ("desconhecido", None, 0)),
+        # mais de um codigo: a busca oficial separa por virgula; vale a ordem da tabela
+        ("sintetizado: nenhuma resposta com dois codigos foi vista", 200, "blocked-word-novo, release-process-waiting", VAZIO, "",
+         ("travado", "AGUARDANDO_LIBERACAO", 0)),
+        ("sintetizado", 200, "foreign-ip-network,reserved-cg", VAZIO, "", ("reservado", "INDISPONIVEL", 0)),
+        ("sintetizado: o leilao e o mais especifico dos dois", 200,
+         f"release-process-running, competitive-release-process-running;date={FIM}", DOIS, "", ("leilao", "COMPETITIVO", 2)),
+        # ticket sem numero nao e pedido que alguem possa abrir
+        ("sintetizado", 200, f"release-process-running;date={FIM}",
+         {**VAZIO, "publicIds": [{"type": "ticket"}, {"type": "ticket", "identifier": "abc"}, {"type": "cnpj", "identifier": "1"}]}, "",
+         ("rodada", "LIBERACAO_LIVRE", 0)),
+    ]
+
+    def rdap(self, expressao):
+        """`expressao` em JavaScript, com `R` (o require de web/rdap.js) e `agora`."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        roteiro = (f"const R = require({json.dumps(os.path.join(self.RAIZ, 'web', 'rdap.js'))});"
+                   f"const agora = new Date({json.dumps(self.AGORA)});"
+                   f"process.stdout.write(JSON.stringify({expressao}));")
+        return json.loads(subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout)
+
+    def ler(self, casos):
+        """A Leitura de cada (status, Nicbr-Resource, json, nome)."""
+        return self.rdap(f"{json.dumps(casos)}.map(([status, recurso, json, nome]) => "
+                         "R.ler({ status, recurso, json }, { agora, nome }))")
+
+    def test_tabela(self):
+        lidos = self.ler([c[1:5] for c in self.CASOS])
+        for (origem, status, recurso, _, nome, esperado), l in zip(self.CASOS, lidos):
+            with self.subTest(status=status, recurso=recurso, nome=nome, origem=origem):
+                self.assertEqual((l["tipo"], l["situacao"], l["candidatos"]), esperado)
+        for origem in {c[0] for c in self.CASOS}:
+            self.assertRegex(origem, r"^(medido em \d\d/\d\d/\d{4}|sintetizado)")
+
+    def test_o_nome_na_lista_e_o_do_instantaneo(self):
+        # o JavaScript nao inventa situacao: toda `situacao` e um nome que a lista do site conhece
+        nomes = {c[5][1] for c in self.CASOS} - {None}
+        self.assertLessEqual(nomes, {s.value for s in instantaneo.SITUACOES})
+        self.assertGreaterEqual(len(nomes), 7)
+
+    def test_toda_leitura_tem_as_mesmas_chaves_e_vem_congelada(self):
+        r = self.rdap(f"{json.dumps([c[1:5] for c in self.CASOS])}.map(([status, recurso, json, nome]) => {{"
+                      " const l = R.ler({ status, recurso, json }, { agora, nome });"
+                      " return [Object.keys(l).sort().join(), Object.isFrozen(l), Object.isFrozen(l.tickets)]; })")
+        chaves = "abre,alterado,candidatos,codigo,fim,motivo,registro,situacao,tickets,tipo,titular,vence"
+        self.assertEqual({tuple(x) for x in r}, {(chaves, True, True)})
+
+    def test_fatos_datas_e_tickets(self):
+        ativo, rodada, agendado, sem_data, recusado, familia, estranho = self.ler([
+            (200, "", self.ATIVO, ""),
+            (200, f"release-process-running;date={self.FIM}", self.DOIS, ""),
+            (200, "release-process-scheduled;date=2026-10-14T18:00:00Z", self.VAZIO, ""),
+            (200, "release-process-scheduled;date=xx", self.VAZIO, ""),
+            (404, "blocked-word-trademark", None, ""),
+            (200, f"release-process-closed;date={self.FIM}", self.VAZIO, ""),
+            (404, "codigo-novo;date=2026-10-21T18:00:00Z", None, ""),
+        ])
+        self.assertEqual((ativo["titular"], ativo["registro"], ativo["vence"], ativo["alterado"]),
+                         ("Empresa Exemplo Ltda", "2019-03-02T12:00:00.000Z", "2027-03-02T12:00:00.000Z",
+                          "2026-03-01T10:00:00.000Z"))
+        # os numeros dos tickets em ordem crescente; `date=` da rodada e o fim dela
+        self.assertEqual((rodada["tickets"], rodada["fim"], rodada["abre"]), ([32200002, 32200009], "2026-10-21T18:00:00.000Z", None))
+        self.assertEqual((agendado["abre"], agendado["fim"], agendado["codigo"]),
+                         ("2026-10-14T18:00:00.000Z", None, "release-process-scheduled"))
+        self.assertEqual((sem_data["tipo"], sem_data["abre"]), ("agendado", None))
+        leiloes = self.ler([(200, f"{codigo};date={self.FIM}", self.DOIS, "") for codigo in (
+            "competitive-release-process-running", "competitive-release-process-closed",
+            "competitive-release-paused-running", "competitive-release-paused-closed")])
+        self.assertEqual([(l["tipo"], l["fim"]) for l in leiloes], [("leilao", "2026-10-21T18:00:00.000Z")] * 4)
+        self.assertEqual((recusado["codigo"], recusado["motivo"]), ("blocked-word-trademark", "é uma marca registrada"))
+        self.assertEqual(familia["codigo"], "release-process-closed")
+        self.assertIn("processo de liberação", familia["motivo"])
+        self.assertEqual((estranho["codigo"], estranho["motivo"]), ("codigo-novo", ""))
+
+    def test_so_o_nome_do_titular_sai_da_resposta(self):
+        # documento, e-mail, endereco, handle e legalRepresentative nunca passam pela leitura
+        cheio = {**self.ATIVO, "publicIds": [{"type": "cnpj", "identifier": "00.000.000/0001-00"}],
+                 "entities": [self.TITULAR, {"roles": ["technical"], "handle": "TEC99",
+                                             "vcardArray": ["vcard", [["fn", {}, "text", "Contato Tecnico"]]]}]}
+        saida = json.dumps(self.ler([(200, "", cheio, "")]), ensure_ascii=False)
+        self.assertIn("Empresa Exemplo Ltda", saida)
+        for proibido in ("Representante", "123.***", "00.000.000", "contato@", "Rua Que", "ABCDE12", "TEC99", "Contato Tecnico"):
+            self.assertNotIn(proibido, saida)
+        js = open(os.path.join(self.RAIZ, "web", "rdap.js"), encoding="utf-8").read()
+        leitura = js[:js.index("if (typeof module !== 'undefined' && module.exports)")]
+        codigo = "\n".join(l for l in leitura.splitlines() if not l.strip().startswith(("*", "//", "/*")))
+        # e a leitura e pura: sem rede, sem relogio e sem pagina
+        for proibido in ("legalRepresentative", "email", "adr", "'tel'", "fetch(", "new Date()", "Date.now", "document.",
+                         "window.", "sessionStorage"):
+            self.assertNotIn(proibido, codigo)
+
+    def test_agora_vem_de_quem_chama(self):
+        # a mesma resposta, vencida ou nao conforme o `agora`; sem `agora`, erro de quem chamou
+        r = self.rdap(f"['2026-09-01T00:00:00Z', '2026-09-03T00:00:00Z'].map((quando) => "
+                      f"R.ler({{ status: 200, recurso: '', json: {json.dumps(self.VENCIDO)} }}, {{ agora: new Date(quando) }}).tipo)")
+        self.assertEqual(r, ["registrado", "vencido"])
+        r = self.rdap("[undefined, {}, { agora: new Date('x') }].map((q) => { try { R.ler({ status: 404 }, q); return 'leu'; }"
+                      " catch (e) { return e.name; } })")
+        self.assertEqual(r, ["TypeError"] * 3)
+
+    def test_resposta_torta_nao_lanca(self):
+        tortas = [None, {}, {"status": 200}, {"status": 200, "recurso": None, "json": "texto"},
+                  {"status": 200, "recurso": ",;=,;", "json": {"objectClassName": "domain", "status": None, "events": "x",
+                                                                 "entities": [None, 3], "publicIds": {"type": "ticket"}}},
+                  {"status": 200, "recurso": "", "json": {"objectClassName": "domain", "status": [None, 7], "events": [None, {}],
+                                                           "entities": [{"roles": "registrant", "vcardArray": "x"}]}}]
+        r = self.rdap(f"{json.dumps(tortas)}.map((res) => R.ler(res, {{ agora }}).tipo)")
+        self.assertEqual(r, ["desconhecido"] * 6)
+
+    def test_todo_codigo_da_busca_oficial_esta_na_tabela_e_no_catalogo(self):
+        oficiais = ["release-process-scheduled", "release-process-running", "release-process-waiting",
+                    "release-process-reserved", "competitive-release-process-running",
+                    "competitive-release-process-closed", "competitive-release-paused-running",
+                    "competitive-release-finished-running", "document-check", "blocked-word-cg",
+                    "blocked-word-court-order", "blocked-word-inpi", "blocked-word-trademark", "blocked-word-ugly",
+                    "reserved-cg", "reserved-court-order", "reserved-am-fm", "reserved-edu", "forbidden",
+                    "foreign-ip-network", "free-brazillian-ip-network"]
+        lidos = self.ler([(404, codigo, None, "") for codigo in oficiais])
+        de_rede = {"foreign-ip-network", "free-brazillian-ip-network"}       # numeracao: nao dizem nada de um dominio
+        for codigo, l in zip(oficiais, lidos):
+            with self.subTest(codigo=codigo):
+                if codigo in de_rede:
+                    self.assertEqual((l["tipo"], l["codigo"]), ("livre", ""))
+                else:
+                    self.assertEqual(l["codigo"], codigo)
+                    self.assertNotEqual(l["tipo"], "livre")
+        catalogo = open(os.path.join(self.RAIZ, "docs", "limitacoes-registrobr.md"), encoding="utf-8").read()
+        r14 = next(l for l in catalogo.splitlines() if l.startswith("| R14 "))
+        self.assertEqual([c for c in oficiais if f"`{c}" not in r14], [])
+
+    def test_fora_da_regra(self):
+        # de 2 a 26 caracteres, nao so numeros; com acento, conta o que a pessoa escreve
+        nomes = ["a.com.br", "ab.com.br", "123.com.br", "2a.com.br", "é.com.br", "café.com.br",
+                 "a" * 26 + ".com.br", "a" * 27 + ".com.br"]
+        self.assertEqual(self.rdap(f"{json.dumps(nomes)}.map(R.foraDaRegra)"),
+                         [True, False, True, False, True, False, False, True])
+
+    def test_as_telas_nao_leem_a_resposta_por_conta_propria(self):
+        # um leitor so: quem consulta /domain/<nome> passa por Rdap.estado, e ninguem mais olha o cabecalho
+        da_lista = sorted(os.path.join("site_modelo", "lista", f)
+                          for f in os.listdir(os.path.join(self.RAIZ, "site_modelo", "lista")) if f.endswith(".js"))
+        self.assertIn(os.path.join("site_modelo", "lista", "conferencia.js"), da_lista)
+        for caminho in ["site_modelo/ficha.js", "site_modelo/letra.js", "site_modelo/seu-nome.js", "web/app.js", *da_lista]:
+            js = open(os.path.join(self.RAIZ, caminho), encoding="utf-8").read()
+            codigo = "\n".join(l for l in js.splitlines() if not l.strip().startswith(("*", "//", "/*")))
+            with self.subTest(arquivo=caminho):
+                for proprio in ("Disputa.consultar", "release-process", "competitive-release", "objectClassName",
+                                "publicIds", ".recurso", "eventAction"):
+                    self.assertNotIn(proprio, codigo)
+        # a resposta que a leitura nao conhece nao mexe na linha nem para a fila; a automatica nao
+        # repete a consulta por uma hora, e a segunda resposta com o mesmo codigo corta a fila
+        # (fica quem pode nao ser da lista: o acompanhado)
+        r = _lista_js(_FILA_JS + """
+            const itens = ['a', 'b', 'c', 'd'].map((x) => linha(x + '.com.br'));
+            montar(itens);
+            L.estado.acompanhados.set('c.com.br', { t: 1 });
+            const rodar = async (codigo) => {
+              consultas.length = 0;
+              for (const it of itens) L.estado.aoVivo.delete(it[L.D]);
+              responder(codigo);
+              L.enfileirar(itens);
+              await esvaziar();
+              return [...consultas];
+            };
+            const igual = await rodar(() => ({ tipo: 'desconhecido', codigo: 'x-novo' }));
+            const linhas = itens.map((it) => [it[L.SS] === L.iSemComp, it[L.VF], L.estado.aoVivo.has(it[L.D])]);
+            const adiado = itens.map((it) => L.aindaAdiado(it));
+            const aviso = $('#ao-vivo').textContent;
+            let n = 0;
+            const varios = await rodar(() => ({ tipo: 'desconhecido', codigo: 'x-' + (n++) }));
+            return { igual, linhas, adiado, aviso, varios };""")
+        self.assertEqual(r["igual"], ["a.com.br", "b.com.br", "c.com.br"])
+        self.assertEqual(r["linhas"], [[True, 0, False]] * 4)
+        self.assertEqual(r["adiado"], [True, True, True, False])
+        self.assertIn("ainda não lê para a.com.br, b.com.br, c.com.br", r["aviso"])
+        self.assertEqual(len(r["varios"]), 4)
+
+
+class TestDesfecho(unittest.TestCase):
+    """O desfecho de um nome nesta rodada, pela interface: `desfecho()` em garimpo/dominio/desfecho.py e
+    `Desfecho.de` / `Desfecho.daLeitura` em web/desfecho.js.
+
+    Os casos nomeados moram em garimpo/dominio/desfecho_casos.json, cada um com a fonte da regra (`por`), e
+    rodam contra os dois runtimes. As frases nao estao nos casos: a paridade exaustiva prova que os dois
+    devolvem o mesmo em todo o dominio finito das entradas, frases incluidas."""
+
+    RAIZ = os.path.dirname(os.path.abspath(__file__))
+
+    @staticmethod
+    def modulo():
+        from garimpo.dominio import desfecho
+        return desfecho
+
+    def casos(self):
+        with open(os.path.join(self.RAIZ, "garimpo", "dominio", "desfecho_casos.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    @staticmethod
+    def esperado(caso):
+        return [caso["chave"], caso["acao"], caso["se_mais_um"], caso["anunciado"]]
+
+    def no_python(self, situacao=None, **fatos):
+        """[chave, acao, se_mais_um, anunciado, curto, frase], em texto, como o JSON do node."""
+        d = self.modulo().desfecho(situacao, **fatos)
+        return [d.chave.value, d.acao.value, d.se_mais_um.value if d.se_mais_um else None, d.anunciado,
+                d.curto, d.frase]
+
+    def produto(self):
+        """Todas as entradas: o dominio e finito, entao a paridade e as invariantes valem para ele inteiro."""
+        situacoes = [s.value for s in Situacao] + [None, "SITUACAO_NOVA"]
+        return [{"situacao": s, "candidatos": c, "fase": f, "elegivel": e, "em_leilao": l}
+                for s in situacoes for c in (None, 0, 1, 2, 7) for f in ("lista", "aberta", "fechada")
+                for e in (True, False, None) for l in (True, False)]
+
+    def node(self, corpo, entrada=None):
+        """Roda `corpo` no node com `D` (o require de web/desfecho.js) e `entrada` (o JSON do stdin)."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        roteiro = (f"const D = require({json.dumps(os.path.join(self.RAIZ, 'web', 'desfecho.js'))});"
+                   "const entrada = JSON.parse(require('fs').readFileSync(0, 'utf8') || 'null');"
+                   f"process.stdout.write(JSON.stringify({corpo}));")
+        r = subprocess.run([node, "-e", roteiro], input=json.dumps(entrada), capture_output=True, text=True,
+                           encoding="utf-8", check=True)
+        return json.loads(r.stdout)
+
+    # os fatos no nome do JavaScript; o que falta fica com o padrao de Desfecho.de
+    NO_NODE = ("const deFatos = (f) => D.de({ situacao: f.situacao, candidatos: f.candidatos, fase: f.fase,"
+               " elegivel: f.elegivel, emLeilao: f.em_leilao });"
+               "const lista = (d) => [d.chave, d.acao, d.seMaisUm, d.anunciado, d.curto, d.frase];")
+
+    def test_casos_no_python(self):
+        for nome, caso in self.casos().items():
+            with self.subTest(caso=nome):
+                self.assertEqual(self.no_python(**caso["fatos"])[:4], self.esperado(caso))
+
+    def test_casos_no_node(self):
+        casos = self.casos()
+        saida = self.node(f"(() => {{ {self.NO_NODE} return entrada.map((f) => lista(deFatos(f))); }})()",
+                          [c["fatos"] for c in casos.values()])
+        for (nome, caso), d in zip(casos.items(), saida):
+            with self.subTest(caso=nome):
+                self.assertEqual(d[:4], self.esperado(caso))
+
+    def test_paridade_no_dominio_inteiro(self):
+        # as duas copias da regra devolvem o mesmo em toda entrada possivel, frases incluidas
+        produto = self.produto()
+        no_node = self.node(f"(() => {{ {self.NO_NODE} return entrada.map((f) => lista(deFatos(f))); }})()", produto)
+        self.assertEqual(len(no_node), 1170)
+        diferentes = [(e, py, js) for e, js in zip(produto, no_node) if (py := self.no_python(**e)) != js]
+        self.assertEqual(diferentes[:3], [], f"{len(diferentes)} de {len(produto)} entradas diferem")
+
+    def test_mesmas_constantes_nos_dois(self):
+        m = self.modulo()
+        js = self.node("[D.REGRA, D.FASES, D.CHAVES, D.ACOES, [D, D.FASES, D.CHAVES, D.ACOES].every(Object.isFrozen)]")
+        self.assertEqual(js[0], m.REGRA)
+        self.assertEqual(js[1:4], [{x.name: x.value for x in e} for e in (m.Fase, m.Chave, m.Acao)])
+        self.assertTrue(js[4])
+        # a forma oficial: o nome travado volta numa rodada seguinte, sem prometer o mes
+        self.assertIn("volta numa rodada seguinte", m.REGRA)
+        self.assertNotIn("mês", m.REGRA)
+
+    def test_erros_e_memoria_no_node(self):
+        r = self.node("""(() => {
+          const erro = (f) => { try { D.de(f); return 'leu'; } catch (e) { return e.name; } };
+          const base = { situacao: 'LIBERACAO_LIVRE', fase: 'aberta', elegivel: false };
+          const um = D.de({ ...base, candidatos: 2 });
+          return {
+            fase: [undefined, 'rodada', 'ABERTA', null, 3].map((fase) => erro({ ...base, fase })),
+            sem_nada: erro(undefined),
+            elegivel: [1, 0, 'sim', ''].map((elegivel) => erro({ ...base, elegivel })),
+            em_leilao: [1, 0, null].map((emLeilao) => erro({ ...base, emLeilao })),
+            candidatos: ['2', true, NaN, [2]].map((candidatos) => erro({ ...base, candidatos })),
+            negativo: D.de({ ...base, candidatos: -3 }) === D.de({ ...base, candidatos: 0 }),
+            tortas: ['', 7, {}, 'constructor', '__proto__'].map((situacao) => D.de({ situacao, fase: 'aberta' }).chave),
+            mesma: um === D.de({ ...base, candidatos: 2 }) && um === D.de({ ...base, candidatos: 7 }),
+            congelado: Object.isFrozen(um),
+            padroes: D.de({ fase: 'lista' }) === D.de({ situacao: null, candidatos: 0, fase: 'lista', elegivel: null, emLeilao: false }),
+          };
+        })()""")
+        self.assertEqual(r["fase"], ["TypeError"] * 5)
+        self.assertEqual(r["sem_nada"], "TypeError")
+        # o 1/0 da coluna de elegivel e erro aqui como no Python: os dois lados concordam
+        self.assertEqual(r["elegivel"], ["TypeError"] * 4)
+        self.assertEqual(r["em_leilao"], ["TypeError"] * 3)
+        self.assertEqual(r["candidatos"], ["TypeError"] * 4)
+        self.assertEqual(r["tortas"], ["nao_lido"] * 5)
+        self.assertTrue(r["negativo"] and r["mesma"] and r["congelado"] and r["padroes"])
+
+    def test_da_leitura_do_rdap(self):
+        # leituras de verdade de Rdap.ler (as respostas de TestLeituraDoRdap), aplicadas por Desfecho.daLeitura
+        R = TestLeituraDoRdap
+        depois = "2026-10-21T18:05:00Z"                  # cinco minutos depois do fim da rodada
+        rodada = f"release-process-running;date={R.FIM}"
+        um = {**R.VAZIO, "status": ["pending create"], "publicIds": R.TICKETS[:1]}
+        # (status, Nicbr-Resource, json, nome, agora, elegivel) -> [chave, acao, se_mais_um, anunciado]
+        casos = [
+            ((200, rodada, R.VAZIO, "", R.AGORA, False), ["aberto", "candidatar", "travou", False]),
+            ((200, rodada, R.VAZIO, "", R.AGORA, True), ["aberto", "candidatar", "leilao", False]),
+            ((200, rodada, R.DOIS, "", R.AGORA, True), ["leilao", "acompanhar", None, False]),
+            ((200, rodada, R.DOIS, "", R.AGORA, None), ["trava_ou_leilao", "acompanhar", None, False]),
+            ((200, rodada, R.DOIS, "", depois, False), ["travou", "acompanhar", None, False]),
+            ((200, rodada, R.VAZIO, "", depois, False), ["sem_visivel", "conferir", None, False]),
+            # um ticket visivel (nunca visto): o ticket so aparece com dois candidatos ou mais (A2, R2),
+            # e Rdap.ler o le como LIBERACAO_DISPUTADA
+            ((200, rodada, um, "", R.AGORA, False), ["travou", "acompanhar", None, False]),
+            ((200, rodada, um, "", R.AGORA, None), ["trava_ou_leilao", "acompanhar", None, False]),
+            # sem `date=`, o codigo diz que a rodada corre
+            ((200, "release-process-running", R.VAZIO, "", depois, None), ["aberto", "candidatar", "trava_ou_leilao", False]),
+            ((200, "release-process-scheduled;date=2026-10-14T18:00:00Z", R.VAZIO, "", R.AGORA, True),
+             ["agendado", "aguardar_abertura", "leilao", False]),
+            ((200, "release-process-waiting", R.VAZIO, "", depois, False), ["aguardando", "aguardar_volta", None, False]),
+            # o leilao segue depois do fim da rodada (L5)
+            ((200, f"competitive-release-process-closed;date={R.FIM}", R.DOIS, "", depois, False),
+             ["leilao", "acompanhar", None, True]),
+            ((404, "", None, "", R.AGORA, None), ["livre", "registrar", None, False]),
+            ((404, "", None, "a.com.br", R.AGORA, None), ["indisponivel", "nenhuma", None, False]),
+            ((200, "reserved-cg", R.VAZIO, "", R.AGORA, None), ["indisponivel", "nenhuma", None, False]),
+            ((200, "blocked-word-ugly", R.VAZIO, "", R.AGORA, None), ["indisponivel", "nenhuma", None, False]),
+            ((200, "", R.PEDIDO, "", R.AGORA, None), ["pendente", "acompanhar", None, False]),
+            ((200, "", R.ATIVO, "", R.AGORA, True), ["registrado", "nenhuma", None, False]),
+            ((200, "", R.VENCIDO, "", R.AGORA, None), ["registrado", "nenhuma", None, False]),
+            ((200, "", R.CONGELADO, "", R.AGORA, None), ["registrado", "nenhuma", None, False]),
+            ((200, "", {**R.ATIVO, "status": ["nicbr inactive CG"]}, "", R.AGORA, None), ["registrado", "nenhuma", None, False]),
+            ((200, "", R.VAZIO, "", R.AGORA, None), ["nao_lido", "conferir", None, False]),
+            ((200, "codigo-novo", R.DOIS, "", R.AGORA, False), ["nao_lido", "conferir", None, False]),
+        ]
+        r = self.node(f"""(() => {{
+          const Rdap = require({json.dumps(os.path.join(self.RAIZ, 'web', 'rdap.js'))});
+          const lista = (d) => [d.chave, d.acao, d.seMaisUm, d.anunciado];
+          const lidas = entrada.map(([status, recurso, json, nome, agora, elegivel]) => {{
+            const quando = new Date(agora);
+            const l = Rdap.ler({{ status, recurso, json }}, {{ agora: quando, nome }});
+            return [l.tipo, lista(D.daLeitura(l, {{ agora: quando, elegivel }}))];
+          }});
+          const agora = new Date({json.dumps(R.AGORA)});
+          const erro = (f) => {{ try {{ f(); return 'leu'; }} catch (e) {{ return e.name; }} }};
+          const l = Rdap.ler({{ status: 200, recurso: {json.dumps(rodada)}, json: {json.dumps(R.DOIS)} }}, {{ agora }});
+          return {{
+            lidas,
+            sem_agora: [undefined, {{}}, {{ agora: new Date('x') }}].map((q) => erro(() => D.daLeitura(l, q))),
+            sem_leitura: erro(() => D.daLeitura(null, {{ agora }})),
+            inventado: D.daLeitura({{ tipo: 'inventado', candidatos: 0 }}, {{ agora }}).chave,
+            mesma: D.daLeitura(l, {{ agora, elegivel: false }})
+              === D.de({{ situacao: 'LIBERACAO_DISPUTADA', candidatos: 2, fase: 'aberta', elegivel: false }}),
+          }};
+        }})()""", [list(c[0]) for c in casos])
+        tipos = []
+        for (fatos, esperado), (tipo, d) in zip(casos, r["lidas"]):
+            tipos.append(tipo)
+            with self.subTest(tipo=tipo, recurso=fatos[1], agora=fatos[4], elegivel=fatos[5]):
+                self.assertEqual(d, esperado)
+        # todo tipo de Rdap.ler, menos o que so muda o motivo, passa pelo adaptador
+        self.assertEqual(set(tipos), {"rodada", "agendado", "travado", "leilao", "livre", "invalido", "reservado",
+                                      "recusado", "pendente", "registrado", "vencido", "congelado", "decisao",
+                                      "desconhecido"})
+        self.assertEqual(r["sem_agora"], ["TypeError"] * 3)
+        self.assertEqual(r["sem_leitura"], "TypeError")
+        self.assertEqual(r["inventado"], "nao_lido")
+        self.assertTrue(r["mesma"])
+
+    def test_desfecho_e_puro(self):
+        # sem rede, sem relogio e sem pagina: o `agora` e a fase vem de quem chama
+        js = open(os.path.join(self.RAIZ, "web", "desfecho.js"), encoding="utf-8").read()
+        regra = js[:js.index("if (typeof module !== 'undefined' && module.exports)")]
+        codigo = "\n".join(l for l in regra.splitlines() if not l.strip().startswith(("*", "//", "/*")))
+        for proibido in ("fetch(", "new Date()", "Date.now", "document.", "window.", "Storage", "Rdap."):
+            self.assertNotIn(proibido, codigo)
+        py = open(os.path.join(self.RAIZ, "garimpo", "dominio", "desfecho.py"), encoding="utf-8").read()
+        for proibido in ("import datetime", "from datetime", "import time", "urllib", "open(", "sqlite"):
+            self.assertNotIn(proibido, py)
+
+    def test_os_casos_cobrem_toda_chave_e_toda_acao_e_citam_a_fonte(self):
+        m, casos = self.modulo(), self.casos()
+        self.assertGreaterEqual(len(casos), 30)
+        self.assertEqual({c["chave"] for c in casos.values()}, {k.value for k in m.Chave})
+        self.assertEqual({c["acao"] for c in casos.values()}, {a.value for a in m.Acao})
+        for nome, caso in casos.items():
+            with self.subTest(caso=nome):
+                # sem `curto` nem `frase`: as frases moram so nos dois modulos, nos casos seriam uma terceira copia
+                self.assertEqual(set(caso), {"fatos", "chave", "acao", "se_mais_um", "anunciado", "por"})
+                self.assertLessEqual(set(caso["fatos"]), {"situacao", "candidatos", "fase", "elegivel", "em_leilao"})
+                self.assertTrue(caso["por"].strip())
+
+    def test_invariantes_no_dominio_inteiro(self):
+        m = self.modulo()
+        saida = {json.dumps(e, sort_keys=True): m.desfecho(**e) for e in self.produto()}
+        self.assertEqual(len(saida), 13 * 5 * 3 * 3 * 2)
+
+        def de(**mudar):
+            return saida[json.dumps({**entrada, **mudar}, sort_keys=True)]
+
+        for chave_entrada, d in saida.items():
+            entrada = json.loads(chave_entrada)
+            with self.subTest(**entrada):
+                if entrada["elegivel"] is None:
+                    # elegivel desconhecido falha fechado: nem trava nem leilao previsto, nem como hipotese
+                    self.assertNotEqual(d.chave, m.Chave.TRAVOU)
+                    self.assertFalse(d.chave is m.Chave.LEILAO and not d.anunciado)
+                    self.assertNotIn(d.se_mais_um, (m.Chave.TRAVOU, m.Chave.LEILAO))
+                if d.chave is m.Chave.NAO_LIDO:
+                    self.assertNotIn(d.acao, (m.Acao.CANDIDATAR, m.Acao.REGISTRAR))
+                self.assertEqual(d.se_mais_um is not None, d.chave in (m.Chave.AGENDADO, m.Chave.ABERTO))
+                if d.anunciado:
+                    self.assertIs(d.chave, m.Chave.LEILAO)
+                # sem nome e sem data: nenhum digito no selo nem na frase
+                self.assertTrue(d.curto and d.frase)
+                self.assertNotRegex(d.curto + d.frase, r"\d")
+                if entrada["situacao"] in ("LIBERACAO_LIVRE", "LIBERACAO_DISPUTADA"):
+                    # a leitura manda sobre o relogio: na fase da lista vale como rodada aberta
+                    self.assertEqual(de(fase="lista"), de(fase="aberta"))
+                    dois = entrada["situacao"] == "LIBERACAO_DISPUTADA" or (entrada["candidatos"] or 0) >= 2
+                    if dois:
+                        # candidatura nao se cancela (S3): dois visiveis decidem igual aberta e fechada
+                        self.assertEqual(de(fase="aberta"), de(fase="fechada"))
+                if entrada["situacao"] in ("ERRO", "LIMITADO", "INDESCONHECIDO", "SITUACAO_NOVA"):
+                    self.assertIs(d.chave, m.Chave.NAO_LIDO)
+
+    def test_aceita_o_enum_ou_o_texto(self):
+        m = self.modulo()
+        for s in Situacao:
+            for f in m.Fase:
+                with self.subTest(situacao=s, fase=f):
+                    self.assertEqual(m.desfecho(s, 2, fase=f, elegivel=True),
+                                     m.desfecho(s.value, 2, fase=f.value, elegivel=True))
+
+    def test_erros_no_python(self):
+        m = self.modulo()
+        for fase in ("rodada", "ABERTA", None, 3):
+            with self.subTest(fase=fase), self.assertRaises(ValueError):
+                m.desfecho("LIVRE", fase=fase)
+        # o 1/0 da coluna de elegivel e convertido por quem chama
+        for elegivel in (1, 0, "sim", ""):
+            with self.subTest(elegivel=elegivel), self.assertRaises(TypeError):
+                m.desfecho("LIBERACAO_LIVRE", fase="aberta", elegivel=elegivel)
+        for em_leilao in (1, 0, None):
+            with self.subTest(em_leilao=em_leilao), self.assertRaises(TypeError):
+                m.desfecho("LIBERACAO_LIVRE", fase="aberta", em_leilao=em_leilao)
+        for candidatos in ("2", True, float("nan"), [2]):
+            with self.subTest(candidatos=candidatos), self.assertRaises(TypeError):
+                m.desfecho("LIBERACAO_LIVRE", candidatos, fase="aberta", elegivel=False)
+        # negativo vale zero; situacao torta nunca lanca
+        self.assertEqual(m.desfecho("LIBERACAO_LIVRE", -3, fase="aberta", elegivel=False),
+                         m.desfecho("LIBERACAO_LIVRE", 0, fase="aberta", elegivel=False))
+        for torta in ("", 7, {"a": 1}, b"LIVRE"):
+            with self.subTest(situacao=torta):
+                self.assertIs(m.desfecho(torta, fase="aberta").chave, m.Chave.NAO_LIDO)
+
+    # a regra de dois visiveis montada a mao: o elegivel da linha ao lado da disputa ou do fechamento
+    COMBINACAO = re.compile(r"(it|r|item)\[(E|EL)\].*(iDisputado|rodadaFechada|DISPUTADA)"
+                            r"|(iDisputado|rodadaFechada|DISPUTADA).*(it|r|item)\[(E|EL)\]")
+
+    # o codigo que pode citar uma frase do modulo, com o motivo
+    FRASE_PERMITIDA = {
+        # os passos da pagina, com as datas da rodada; a fase deles e da Linha do tempo
+        ("garimpo/web/paginas.py", "Se só você pedir, é seu pela anuidade"),
+    }
+
+    def codigo_fora_do_modulo(self):
+        """(caminho, codigo sem as linhas de comentario) de todo .py e .js do site, do build e dos e-mails,
+        menos o modulo e os testes."""
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        modulo = {"garimpo/dominio/desfecho.py", "web/desfecho.js"}
+        caminhos = [n for n in os.listdir(raiz) if n.endswith(".py") and not n.startswith("test_")]
+        for pasta in ("garimpo", "site_modelo", "web", "worker"):
+            for base, _, nomes in os.walk(os.path.join(raiz, pasta)):
+                caminhos += [os.path.relpath(os.path.join(base, n), raiz) for n in nomes if n.endswith((".py", ".js"))]
+        for caminho in sorted(set(caminhos) - modulo):
+            with open(os.path.join(raiz, caminho), encoding="utf-8") as f:
+                linhas = f.read().splitlines()
+            yield caminho, "\n".join(l for l in linhas if not l.strip().startswith(("#", "*", "//", "/*")))
+
+    def test_ninguem_copia_a_regra(self):
+        # o desfecho de um nome sai do modulo; a copia apagada (passo 2b) nao volta por outro caminho
+        m = self.modulo()
+        proibidos = ("SELOS_FECHADA", "SELOS = {", "_SE_MAIS_GENTE", "TIPO_DA_SITUACAO", "_LEILAO_ANUNCIADO",
+                     ".replace('travou nesta rodada'", '.replace("travou nesta rodada"')
+        combinacao = self.COMBINACAO
+        frases = [m.REGRA, *(f for _, f in m._TEXTOS.values()), *m._SE_MAIS_GENTE.values()]
+        trechos = {t for f in frases for t in re.split(r"[;:.]\s*", f) if len(t) > 30}
+        vistos = 0
+        for caminho, codigo in self.codigo_fora_do_modulo():
+            vistos += 1
+            with self.subTest(arquivo=caminho):
+                for proibido in proibidos:
+                    self.assertNotIn(proibido, codigo)
+                self.assertIsNone(combinacao.search(codigo))
+                for trecho in trechos:
+                    if (caminho, trecho) not in self.FRASE_PERMITIDA:
+                        self.assertNotIn(trecho, codigo)
+        self.assertGreater(vistos, 50)
+
+    def test_a_barreira_pega_a_copia(self):
+        # a mesma busca, num codigo com as copias que o passo 2b apagou
+        combinacao = self.COMBINACAO
+        self.assertTrue(combinacao.search("if (it[SS] === iDisputado && it[E] === 1) return 'leilao';"))
+        self.assertTrue(combinacao.search("const fechou = rodadaFechada() && !it[E];"))
+        self.assertIsNone(combinacao.search("elegiveis: (it) => it[E] === 1,"))
+
+
+class TestLinhaDoTempo(unittest.TestCase):
+    """A linha do tempo da rodada, pela interface: `linha_do_tempo()`, `em()` e `falta()` em
+    garimpo/dominio/linha_do_tempo.py, e `LinhaDoTempo.em` / `LinhaDoTempo.falta` em web/linha-do-tempo.js."""
+
+    RAIZ = os.path.dirname(os.path.abspath(__file__))
+
+    @staticmethod
+    def modulo():
+        from garimpo.dominio import linha_do_tempo
+        return linha_do_tempo
+
+    def casos(self):
+        with open(os.path.join(self.RAIZ, "garimpo", "dominio", "linha_do_tempo_casos.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    @staticmethod
+    def ms(iso):
+        """O instante ISO em milissegundos desde 1970, em inteiro exato."""
+        quando = datetime.datetime.fromisoformat(iso)
+        return (quando - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)) // datetime.timedelta(milliseconds=1)
+
+    def entrada(self, nome, **mudar):
+        """Os argumentos de linha_do_tempo() para a linha `nome` dos casos, com o que `mudar` trocar."""
+        return {**self.casos()["linhas"][nome]["entrada"], **mudar}
+
+    def test_do_instantaneo_e_a_linha_do_dados_json(self):
+        """
+        Os chamadores do build (paginas, ramos) leem a fase por `momento(dados)`:
+        a mesma linha de linha_do_tempo() com as datas da rodada, o gerado_em e
+        se ha itens. Sem data, ou com data sem fuso, None (quem chama decide).
+        """
+        lt = self.modulo()
+        rodada = {"inicio": "2026-10-14T15:00:00-03:00", "fim": "2026-10-21T15:00:00-03:00"}
+        dados = {"rodada": rodada, "gerado_em": "2026-10-15T00:09:34-03:00", "itens": [["a.com.br"]]}
+        self.assertEqual(lt.do_instantaneo(dados), lt.linha_do_tempo(
+            rodada["inicio"], rodada["fim"], gerado=dados["gerado_em"], tem_leituras=True))
+        self.assertEqual(lt.momento(dados).fase, lt.Fase.ABERTA)
+        self.assertFalse(lt.momento(dados).a_conferir)
+        self.assertTrue(lt.momento(dict(dados, itens=[])).a_conferir)
+        fim = datetime.datetime(2026, 10, 21, 18, tzinfo=datetime.timezone.utc)
+        self.assertEqual(lt.momento(dados, fim).fase, lt.Fase.FECHADA)    # semiaberto
+        self.assertEqual(lt.momento(dados, gerado=fim).fase, lt.Fase.FECHADA)
+        for ruim in ({}, None, {"rodada": rodada}, dict(dados, gerado_em="2026-10-15T00:09:34"),
+                     dict(dados, rodada={"inicio": rodada["inicio"]})):
+            with self.subTest(ruim=ruim):
+                self.assertIsNone(lt.momento(ruim))
+
+    def test_a_fase_do_desfecho_e_a_da_linha_do_tempo(self):
+        from garimpo.dominio import desfecho
+        self.assertIs(desfecho.Fase, self.modulo().Fase)
+        self.assertEqual([f.value for f in self.modulo().Fase], ["lista", "aberta", "fechada"])
+
+    def test_marcos_das_linhas_dos_casos(self):
+        m = self.modulo()
+        for nome, caso in self.casos()["linhas"].items():
+            with self.subTest(linha=nome):
+                entrada = dict(caso["entrada"])
+                linha = m.linha_do_tempo(entrada.pop("inicio"), entrada.pop("fim"), **entrada)
+                self.assertEqual(linha["marcos"], [[n, self.ms(q), f] for n, q, f in caso["marcos"]])
+                self.assertEqual(linha["v"], 1)
+                self.assertEqual(linha["gerado"], self.ms(caso["entrada"]["gerado"]))
+                # o canal vai ao navegador como JSON: ida e volta sem perder nada
+                self.assertEqual(json.loads(json.dumps(linha)), linha)
+
+    def linha_do_caso(self, caso):
+        """A linha de um momento dos casos: a entrada da linha, com o que o momento troca."""
+        entrada = self.entrada(caso["linha"], **caso.get("entrada", {}))
+        return self.modulo().linha_do_tempo(entrada.pop("inicio"), entrada.pop("fim"), **entrada)
+
+    EPOCA = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+    @classmethod
+    def em_json(cls, m):
+        """Um Momento do Python na forma do JSON do node: datas em ms, enums em texto."""
+        ms = lambda q: (q - cls.EPOCA) // datetime.timedelta(milliseconds=1)
+        datas = lambda d: {"lista": ms(d.lista), "abre": ms(d.abre), "fecha": ms(d.fecha), "fonte": d.fonte}
+        return {"fase": m.fase.value, "etapa": m.etapa.value, "rodada": datas(m.rodada),
+                "seguinte": datas(m.seguinte), "alvo": datas(m.alvo),
+                "virada": ms(m.virada) if m.virada else None,
+                "texto_defasado": m.texto_defasado, "leitura_de_antes": m.leitura_de_antes,
+                "a_conferir": m.a_conferir}
+
+    def esperado(self, caso, linha):
+        """O que o caso diz, na forma de em_json; `alvo` aponta para a rodada ou a seguinte da linha."""
+        return {"fase": caso["fase"], "etapa": caso["etapa"], "alvo": caso["alvo"],
+                "virada": self.ms(caso["virada"]) if caso["virada"] else None,
+                "texto_defasado": caso["texto_defasado"], "leitura_de_antes": caso["leitura_de_antes"],
+                "a_conferir": caso["a_conferir"]}
+
+    @staticmethod
+    def resumo(j):
+        """em_json com `alvo` trocado pelo nome de quem ele e, para comparar com os casos."""
+        alvo = "rodada" if j["alvo"] == j["rodada"] else "seguinte" if j["alvo"] == j["seguinte"] else j["alvo"]
+        return {k: (alvo if k == "alvo" else v) for k, v in j.items() if k not in ("rodada", "seguinte")}
+
+    def node(self, corpo, entrada=None):
+        """Roda `corpo` no node com `L` (o require de web/linha-do-tempo.js) e `entrada` (o JSON do stdin)."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        roteiro = (f"const L = require({json.dumps(os.path.join(self.RAIZ, 'web', 'linha-do-tempo.js'))});"
+                   "const entrada = JSON.parse(require('fs').readFileSync(0, 'utf8') || 'null');"
+                   f"process.stdout.write(JSON.stringify({corpo}));")
+        r = subprocess.run([node, "-e", roteiro], input=json.dumps(entrada), capture_output=True, text=True,
+                           encoding="utf-8", check=True)
+        return json.loads(r.stdout)
+
+    def test_momentos_dos_casos_no_node(self):
+        casos = self.casos()["momentos"]
+        pares = []
+        for caso in casos.values():
+            linha = self.linha_do_caso(caso)
+            pares.append([linha, self.ms(caso["instante"]) if caso["instante"] else linha["gerado"]])
+        saida = self.node("entrada.map(([linha, agora]) => L.em(linha, agora))", pares)
+        for (nome, caso), (linha, _), j in zip(casos.items(), pares, saida):
+            with self.subTest(caso=nome):
+                self.assertEqual(self.resumo(j), self.esperado(caso, linha))
+
+    # as linhas em que o `gerado` tambem percorre todas as classes
+    LINHAS_COMPLETAS = ("outubro_2026", "fevereiro_2026_quinta", "janeiro_2026_seguinte_oficial", "dezembro_2025")
+
+    def leituras(self, marcos):
+        """(tem_leituras, ultima_leitura em ms): sem leitura, e a ultima antes, no e depois do fechamento."""
+        fecha = dict((n, t) for n, t, _ in marcos)["fecha"]
+        return [(False, None), (True, None), (True, fecha - 1), (True, fecha), (True, fecha + 1)]
+
+    def dominio_da_paridade(self):
+        """
+        [(linha, [instantes])] que cobrem as classes de em(). O instante percorre os 41 pontos de cada linha.
+        Nas LINHAS_COMPLETAS, o `gerado` tambem percorre os 41, com as cinco leituras. Nas linhas de teste
+        (todo mes de 2017 a 2036, as quintas, a seguinte oficial), o `gerado` so entra pela fase dele e as
+        leituras so pela posicao contra o fechamento: quatro combinacoes, um ms antes e no instante da
+        abertura e do fechamento.
+        """
+        m = self.modulo()
+        dominio = []
+        for nome in self.LINHAS_COMPLETAS:
+            base = self.montar(self.entrada(nome))
+            pontos = self.pontos(base["marcos"])
+            for gerado in pontos:
+                for tem, ultima in self.leituras(base["marcos"]):
+                    dominio.append((dict(base, gerado=gerado, tem_leituras=tem, ultima_leitura=ultima), pontos))
+        for _, entrada in self.linhas_de_teste():
+            base = self.montar(entrada)
+            ms = {n: t for n, t, _ in base["marcos"]}
+            pontos = self.pontos(base["marcos"])
+            for gerado, tem, ultima in ((ms["abre"] - 1, False, None), (ms["abre"], False, None),
+                                        (ms["fecha"] - 1, True, ms["fecha"] - 1), (ms["fecha"], True, ms["fecha"])):
+                dominio.append((dict(base, gerado=gerado, tem_leituras=tem, ultima_leitura=ultima), pontos))
+        self.assertTrue(all(m.em(linha) for linha, _ in dominio[:1]))
+        return dominio
+
+    def test_paridade_em_todas_as_classes(self):
+        # os dois em() devolvem o mesmo Momento, campo a campo, em todo o dominio da paridade
+        m = self.modulo()
+        dominio = self.dominio_da_paridade()
+        no_node = self.node("entrada.map(([linha, instantes]) => instantes.map((t) => L.em(linha, t)))",
+                            [[linha, pontos] for linha, pontos in dominio])
+        total, diferentes = 0, []
+        for (linha, pontos), saidas in zip(dominio, no_node):
+            for t, js in zip(pontos, saidas):
+                total += 1
+                py = self.em_json(m.em(linha, self.instante(t)))
+                if py != js:
+                    diferentes.append((linha["gerado"], t, py, js))
+        self.assertEqual(total, (len(self.LINHAS_COMPLETAS) * 41 * 5 + len(self.linhas_de_teste()) * 4) * 41)
+        self.assertEqual(diferentes[:3], [], f"{len(diferentes)} de {total} momentos diferem")
+
+    # quanto falta, como a linha da fase e a contagem escrevem: dias acima de 48 h, horas abaixo, sempre
+    # para baixo, como a contagem (com 6 dias e 18 h, "6 dias", nunca 7: lista/fase.js)
+    FALTA = {0: "menos de uma hora", 59 * 60: "menos de uma hora", 3599: "menos de uma hora",
+             3600: "1 h", 23 * 3600 + 59 * 60: "23 h", 24 * 3600: "24 h", 47 * 3600 + 59 * 60: "47 h",
+             48 * 3600: "48 h", 48 * 3600 + 1: "2 dias", 72 * 3600 - 1: "2 dias", 72 * 3600: "3 dias",
+             6 * 86400 + 18 * 3600: "6 dias", 240 * 3600: "10 dias", 5400.5: "1 h"}
+
+    def test_falta_nas_bordas_no_python(self):
+        m = self.modulo()
+        for segundos, texto in self.FALTA.items():
+            with self.subTest(segundos=segundos):
+                self.assertEqual(m.falta(segundos), texto)
+
+    def test_falta_igual_nos_dois(self):
+        m = self.modulo()
+        segundos = sorted({h * 3600 for h in range(241)} | set(self.FALTA))
+        self.assertEqual(self.node("entrada.map(L.falta)", segundos), [m.falta(s) for s in segundos])
+
+    def test_falta_recusa_o_que_nao_e_prazo(self):
+        m = self.modulo()
+        for valor in (-1, -0.5, float("nan"), float("inf")):
+            with self.subTest(valor=valor), self.assertRaises(ValueError):
+                m.falta(valor)
+        for valor in (None, "3600", True, [3600]):
+            with self.subTest(valor=valor), self.assertRaises(TypeError):
+                m.falta(valor)
+        r = self.node("""(() => {
+          const erro = (v) => { try { L.falta(v); return 'leu'; } catch (e) { return e.name; } };
+          return [[-1, -0.5, NaN, Infinity].map(erro), [null, undefined, '3600', true, [3600]].map(erro)];
+        })()""")
+        self.assertEqual(r, [["RangeError"] * 4, ["TypeError"] * 5])
+
+    def test_montado_em_t1_e_visto_em_t2(self):
+        """
+        Uma pagina montada em T1 e vista em T2 (T1 <= T2, antes da lista seguinte, quando o build ja viria
+        de outra lista) diz o mesmo que a montada em T2, menos `texto_defasado`, que e justamente a
+        diferenca entre as duas. Com o mesmo conteudo, so ele muda. Com o conteudo de cada build (a
+        primeira leitura vem com a abertura, e cada build le ate o seu instante), mudam tambem
+        `a_conferir`, so com a rodada aberta e quando um build tem leitura e o outro nao, e
+        `leitura_de_antes`, so com a rodada fechada e quando a ultima leitura de um e de antes do
+        fechamento e a do outro nao: os dois descrevem o conteudo do build, nao o relogio.
+
+        T1 e T2 percorrem os pontos de cada classe das LINHAS_COMPLETAS e das linhas das quintas e da
+        seguinte oficial; os meses pela regra nao trazem classe nova para esta propriedade.
+        """
+        m = self.modulo()
+        campos = ("fase", "etapa", "rodada", "seguinte", "alvo", "virada")
+        linhas_de_teste = [(n, self.entrada(n)) for n in self.LINHAS_COMPLETAS]
+        linhas_de_teste += [(n, e) for n, e in self.linhas_de_teste() if not n.startswith("regra")]
+        falhas, pares = [], 0
+        for nome, entrada in linhas_de_teste:
+            base = self.montar(entrada)
+            ms = {n: t for n, t, _ in base["marcos"]}
+            instantes = [t for t in self.pontos(base["marcos"]) if t < ms["lista_seguinte"]]
+
+            def build(t, real):
+                if not real:
+                    return self.montar(entrada, gerado=self.instante(t), tem_leituras=True,
+                                       ultima_leitura=self.instante(ms["fecha"] - 1))
+                lida = t >= ms["abre"]
+                return self.montar(entrada, gerado=self.instante(t), tem_leituras=lida,
+                                   ultima_leitura=self.instante(t) if lida else None)
+
+            antes = lambda l: l["tem_leituras"] and l["ultima_leitura"] < ms["fecha"]
+            for real in (False, True):
+                linhas = {t: build(t, real) for t in instantes}
+                for i, t1 in enumerate(instantes):
+                    fase_do_build = m.em(linhas[t1]).fase
+                    for t2 in instantes[i:]:
+                        pares += 1
+                        visto = m.em(linhas[t1], self.instante(t2))
+                        novo = m.em(linhas[t2], self.instante(t2))
+                        erros = []
+                        if novo.texto_defasado or visto.texto_defasado != (fase_do_build is not visto.fase):
+                            erros.append("texto_defasado")
+                        erros += [c for c in campos if getattr(visto, c) != getattr(novo, c)]
+                        if visto.a_conferir != novo.a_conferir and (
+                                not real or visto.fase is not m.Fase.ABERTA
+                                or linhas[t1]["tem_leituras"] == linhas[t2]["tem_leituras"]):
+                            erros.append("a_conferir")
+                        if visto.leitura_de_antes != novo.leitura_de_antes and (
+                                not real or visto.fase is not m.Fase.FECHADA
+                                or antes(linhas[t1]) == antes(linhas[t2])):
+                            erros.append("leitura_de_antes")
+                        if erros:
+                            falhas.append((nome, t1, t2, real, erros))
+        self.assertGreater(pares, 10000)
+        self.assertEqual(falhas[:3], [], f"{len(falhas)} de {pares} pares diferem")
+
+    def test_mesmas_constantes_nos_dois(self):
+        m = self.modulo()
+        js = self.node(f"""(() => {{
+          const D = require({json.dumps(os.path.join(self.RAIZ, 'web', 'desfecho.js'))});
+          return [L.FASES, L.ETAPAS, L.FASE_DA_ETAPA, L.MARCOS, D.FASES,
+                  [L, L.FASES, L.ETAPAS, L.FASE_DA_ETAPA, L.MARCOS].every(Object.isFrozen)];
+        }})()""")
+        self.assertEqual(js[0], {f.name: f.value for f in m.Fase})
+        self.assertEqual(js[1], {e.name: e.value for e in m.Etapa})
+        # o mapa e total: toda etapa tem uma fase
+        self.assertEqual(js[2], {e.value: e.fase.value for e in m.Etapa})
+        self.assertEqual(js[3], list(m.MARCOS))
+        # o desfecho.js guarda a sua copia das fases (script classico, sem depender da ordem de carga)
+        self.assertEqual(js[4], js[0])
+        self.assertTrue(js[5])
+
+    def test_erros_e_congelamento_no_node(self):
+        linha = self.montar(self.entrada("outubro_2026"))
+        marcos = linha["marcos"]
+        tortas = [None, {}, dict(linha, v=2), dict(linha, v="1"), dict(linha, gerado="2026-10-15"),
+                  dict(linha, gerado=1.5), dict(linha, ultima_leitura="x"),
+                  {k: v for k, v in linha.items() if k != "tem_leituras"}, dict(linha, tem_leituras=1),
+                  dict(linha, marcos=marcos[:9]), dict(linha, marcos=[marcos[1], marcos[0]] + marcos[2:]),
+                  dict(linha, marcos=[["inicio", *marcos[0][1:]]] + marcos[1:]),
+                  dict(linha, marcos=[[marcos[0][0], marcos[0][1], "palpite"]] + marcos[1:]),
+                  dict(linha, marcos=[[marcos[0][0], str(marcos[0][1]), "regra"]] + marcos[1:]),
+                  dict(linha, marcos=marcos[:2] + [[marcos[2][0], marcos[1][1], marcos[2][2]]] + marcos[3:])]
+        r = self.node("""(() => {
+          const [linha, tortas] = entrada;
+          const erro = (f) => { try { f(); return 'leu'; } catch (e) { return e.name; } };
+          const m = L.em(linha, linha.gerado);
+          return {
+            agora: [undefined, null, '1792000000000', NaN, Infinity, {}, true].map((a) => erro(() => L.em(linha, a))),
+            tortas: tortas.map((t) => erro(() => L.em(t, linha.gerado))),
+            congelado: [m, m.rodada, m.seguinte, m.alvo].every(Object.isFrozen),
+            alvo: m.alvo === m.rodada,
+          };
+        })()""", [linha, tortas])
+        self.assertEqual(r["agora"], ["TypeError"] * 7)
+        self.assertEqual(r["tortas"], ["TypeError"] * len(tortas))
+        self.assertTrue(r["congelado"] and r["alvo"])
+
+    def test_em_e_puro(self):
+        # sem rede, sem pagina e sem relogio: o instante vem de quem chama, e em() so compara inteiros
+        js = open(os.path.join(self.RAIZ, "web", "linha-do-tempo.js"), encoding="utf-8").read()
+        regra = js[:js.index("if (typeof module !== 'undefined' && module.exports)")]
+        codigo = "\n".join(l for l in regra.splitlines() if not l.strip().startswith(("*", "//", "/*")))
+        for proibido in ("Date", "Intl", "toLocale", "performance.", "fetch(", "document.", "window.", "Storage"):
+            self.assertNotIn(proibido, codigo)
+        py = open(os.path.join(self.RAIZ, "garimpo", "dominio", "linha_do_tempo.py"), encoding="utf-8").read()
+        for proibido in (".now(", ".today(", "utcnow", "import time", "urllib", "open(", "sqlite"):
+            self.assertNotIn(proibido, py)
+        # o em() do Python nao faz conta de datas: so converte o instante e compara
+        corpo = py[py.index("\ndef em("):py.index("\ndef falta(")]
+        self.assertNotIn("timedelta", corpo)
+        self.assertNotIn("calendario.", corpo)
+
+    def test_momentos_dos_casos_no_python(self):
+        m = self.modulo()
+        for nome, caso in self.casos()["momentos"].items():
+            with self.subTest(caso=nome):
+                linha = self.linha_do_caso(caso)
+                instante = datetime.datetime.fromisoformat(caso["instante"]) if caso["instante"] else None
+                self.assertEqual(self.resumo(self.em_json(m.em(linha, instante))), self.esperado(caso, linha))
+
+    # as aberturas de quinta-feira, todas as cinco de 2017 a 2026 (limitacao L7)
+    QUINTAS = ("2019-11-14", "2021-04-15", "2023-11-09", "2024-11-14", "2026-02-12")
+
+    def linhas_de_teste(self):
+        """(nome, entrada de linha_do_tempo) de todo mes de 2017 a 2036 pela regra, das cinco quintas, e
+        do mes antes de cada quinta com a quinta como seguinte oficial (diferente da regra)."""
+        from garimpo.dominio import calendario as cal
+        quinta = lambda dia: datetime.datetime.fromisoformat(f"{dia}T15:00:00-03:00")
+        linhas = []
+        for ano in range(2017, 2037):
+            for mes in range(1, 13):
+                abre = cal.abertura(ano, mes)
+                linhas.append((f"regra {ano}-{mes:02d}", {"inicio": abre, "fim": cal.fechamento(abre)}))
+        for dia in self.QUINTAS:
+            abre = quinta(dia)
+            linhas.append((f"quinta {dia}", {"inicio": abre, "fim": cal.fechamento(abre)}))
+            antes = cal.mes_anterior(abre)
+            linhas.append((f"oficial {dia}", {"inicio": antes, "fim": cal.fechamento(antes), "oficial": abre}))
+        return linhas
+
+    @staticmethod
+    def pontos(marcos):
+        """Os instantes que cobrem toda classe: cada marco -1 ms, exato e +1 ms, o meio de cada intervalo e
+        os dois extremos. `em` so compara com os marcos, entao estes pontos cobrem o dominio inteiro."""
+        ms = [m[1] for m in marcos]
+        ano = 366 * 86400000
+        return sorted({ms[0] - ano, ms[-1] + ano, *(t + d for t in ms for d in (-1, 0, 1)),
+                       *((a + b) // 2 for a, b in zip(ms, ms[1:]))})
+
+    def montar(self, entrada, **mudar):
+        """linha_do_tempo() de uma entrada {inicio, fim, ...}; sem `gerado`, o da abertura."""
+        e = {"gerado": entrada["inicio"], **entrada, **mudar}
+        return self.modulo().linha_do_tempo(e.pop("inicio"), e.pop("fim"), **e)
+
+    def test_toda_linha_de_teste_sai_com_os_dez_marcos_em_ordem(self):
+        m = self.modulo()
+        for nome, entrada in self.linhas_de_teste():
+            with self.subTest(linha=nome):
+                linha = self.montar(entrada)
+                self.assertEqual([n for n, _, _ in linha["marcos"]], list(m.MARCOS))
+                ms = [t for _, t, _ in linha["marcos"]]
+                self.assertEqual(ms, sorted(set(ms)))
+                self.assertEqual(len(self.pontos(linha["marcos"])), 41)
+                # a fonte de cada lado: R do cabecalho da lista, S do calendario oficial ou da regra
+                self.assertEqual([f for _, _, f in linha["marcos"]][:7], ["regra"] + ["lista"] * 6)
+                self.assertEqual({f for _, _, f in linha["marcos"][7:]}, {"oficial" if "oficial" in entrada else "regra"})
+
+    def instante(self, ms):
+        """ms -> datetime em Brasilia, o instante que em() recebe no Python."""
+        from garimpo.dominio import calendario as cal
+        return (datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+                + datetime.timedelta(milliseconds=ms)).astimezone(cal.BRASILIA)
+
+    def test_invariantes_em_todas_as_classes(self):
+        m = self.modulo()
+        ordem = list(m.Etapa)
+        for nome, entrada in self.linhas_de_teste():
+            linha = self.montar(entrada)
+            ms = {n: t for n, t, _ in linha["marcos"]}
+            anterior = None
+            for p in self.pontos(linha["marcos"]):
+                with self.subTest(linha=nome, instante=p):
+                    mo = m.em(linha, self.instante(p))
+                    self.assertIs(mo.fase, mo.etapa.fase)
+                    self.assertEqual(mo.alvo, mo.seguinte if mo.fase is m.Fase.FECHADA else mo.rodada)
+                    # a etapa so anda para a frente
+                    if anterior is not None:
+                        self.assertGreaterEqual(ordem.index(mo.etapa), ordem.index(anterior))
+                    anterior = mo.etapa
+                    # a virada e o proximo instante em que a etapa muda: um ms antes dela, ainda a mesma
+                    if mo.virada is None:
+                        self.assertIs(mo.etapa, m.Etapa.VENCIDA)
+                    else:
+                        virada = self.ms(mo.virada.isoformat())
+                        self.assertGreater(virada, p)
+                        self.assertIn(virada, ms.values())
+                        self.assertIsNot(m.em(linha, mo.virada).etapa, mo.etapa)
+                        self.assertIs(m.em(linha, self.instante(virada - 1)).etapa, mo.etapa)
+            # semiaberto: o marco ja e do intervalo que ele abre
+            with self.subTest(linha=nome):
+                self.assertIs(m.em(linha, self.instante(ms["fecha"])).fase, m.Fase.FECHADA)
+                self.assertIs(m.em(linha, self.instante(ms["fecha"] - 1)).fase, m.Fase.ABERTA)
+                self.assertIs(m.em(linha, self.instante(ms["abre"])).fase, m.Fase.ABERTA)
+                self.assertIs(m.em(linha, self.instante(ms["abre"] - 1)).fase, m.Fase.LISTA)
+                # o build nunca esta defasado de si mesmo
+                for g in self.pontos(linha["marcos"]):
+                    self.assertFalse(m.em(dict(linha, gerado=g)).texto_defasado)
+
+    def test_datas_que_faltam_ou_fora_de_ordem_dao_none(self):
+        outubro = self.entrada("outubro_2026")
+        hora = datetime.timedelta(hours=1)
+        inicio = datetime.datetime.fromisoformat(outubro["inicio"])
+        casos = {
+            "sem inicio": {"inicio": None}, "sem fim": {"fim": None}, "sem gerado": {"gerado": None},
+            "inicio ilegivel": {"inicio": "14/10/2026 15h"}, "gerado ilegivel": {"gerado": ""},
+            "fecha antes de abrir": {"fim": inicio - hora}, "fecha ao abrir": {"fim": inicio},
+            # com 48 h ou menos, o aviso das 48 h finais nao vem depois da abertura
+            "rodada de 48 h": {"fim": inicio + 48 * hora},
+            "seguinte oficial e a propria rodada": {"oficial": inicio},
+            # a lista da seguinte sairia antes de o resultado desta assentar
+            "seguinte oficial colada": {"oficial": inicio + 7 * 24 * hora + 3 * 24 * hora},
+        }
+        for nome, mudar in casos.items():
+            with self.subTest(caso=nome):
+                self.assertIsNone(self.montar(outubro, **mudar))
+        # 49 h ja da uma linha; texto e datetime, com Z ou com fuso, dao a mesma
+        self.assertIsNotNone(self.montar(outubro, fim=inicio + 49 * hora))
+        com_datetime = self.montar({k: datetime.datetime.fromisoformat(v) for k, v in outubro.items()})
+        self.assertEqual(self.montar(outubro), com_datetime)
+        self.assertEqual(self.montar(outubro, gerado="2026-10-15T03:09:34Z"), com_datetime)
+
+    def test_erros_no_python(self):
+        m = self.modulo()
+        outubro = self.entrada("outubro_2026")
+        sem_fuso = datetime.datetime(2026, 10, 14, 15)
+        for campo in ("inicio", "fim", "gerado", "ultima_leitura", "oficial"):
+            for valor in (sem_fuso, "2026-10-14T15:00:00", 1792000000000):
+                with self.subTest(campo=campo, valor=valor), self.assertRaises(TypeError):
+                    self.montar(outubro, **{campo: valor})
+        for tem in (1, 0, "sim", None):
+            with self.subTest(tem_leituras=tem), self.assertRaises(TypeError):
+                self.montar(outubro, tem_leituras=tem)
+        linha = self.montar(outubro)
+        for instante in (sem_fuso, "2026-10-14T15:00:00-03:00", 1792000000000, datetime.date(2026, 10, 14)):
+            with self.subTest(instante=instante), self.assertRaises(TypeError):
+                m.em(linha, instante)
+        marcos = linha["marcos"]
+        tortas = {
+            "nada": None, "vazia": {}, "versao 2": dict(linha, v=2), "versao True": dict(linha, v=True),
+            "gerado em texto": dict(linha, gerado="2026-10-15"), "gerado float": dict(linha, gerado=1.5),
+            "gerado bool": dict(linha, gerado=True), "ultima em texto": dict(linha, ultima_leitura="x"),
+            "sem tem_leituras": {k: v for k, v in linha.items() if k != "tem_leituras"},
+            "tem_leituras 1": dict(linha, tem_leituras=1),
+            "nove marcos": dict(linha, marcos=marcos[:9]),
+            "marco trocado": dict(linha, marcos=[marcos[1], marcos[0]] + marcos[2:]),
+            "marco renomeado": dict(linha, marcos=[["inicio", *marcos[0][1:]]] + marcos[1:]),
+            "fonte nova": dict(linha, marcos=[[marcos[0][0], marcos[0][1], "palpite"]] + marcos[1:]),
+            "ms em texto": dict(linha, marcos=[[marcos[0][0], str(marcos[0][1]), "regra"]] + marcos[1:]),
+            "fora de ordem": dict(linha, marcos=marcos[:2] + [[marcos[2][0], marcos[1][1], marcos[2][2]]] + marcos[3:]),
+        }
+        for nome, torta in tortas.items():
+            with self.subTest(linha=nome), self.assertRaises(TypeError):
+                m.em(torta)
+
+
+class TestDesfechoDaLinha(unittest.TestCase):
+    """Os adaptadores de entrada do Desfecho para a linha do dados.json: `instantaneo.desfecho_da_linha`
+    no Python (o build e os e-mails) e `desfechoDaLinha` em site_modelo/lista/estado.js (a pagina
+    inicial). Os dois leem as mesmas linhas e chegam ao mesmo desfecho."""
+
+    STATUS = ["LIBERACAO_LIVRE", "LIBERACAO_DISPUTADA", "COMPETITIVO", "LIVRE", "REGISTRADO",
+              "AGUARDANDO_LIBERACAO", "INDISPONIVEL", "LIVRE_COM_TICKET"]
+    RODADA = {"inicio": "2026-10-14T15:00:00-03:00", "fim": "2026-10-21T15:00:00-03:00"}
+    # um instante de cada fase da rodada acima, para o relogio da pagina
+    RELOGIO = {"lista": "2026-10-12T12:00:00Z", "aberta": "2026-10-15T12:00:00Z",
+               "fechada": "2026-10-21T19:00:00Z"}
+
+    @staticmethod
+    def linha(ss, c=0, e=0, el=0):
+        # [dominio, status, candidatos, nota, elegivel, motivos, marca, em_leilao]
+        return ["x.com.br", ss, c, 70, e, [], 0, el]
+
+    def casos(self):
+        """(linha, com o campo `elegiveis`, fase) -> [chave, anunciado]"""
+        L = self.linha
+        return [
+            ((L(1, 2, 1), True, "aberta"), ["leilao", False]),
+            ((L(1, 2, 0), True, "aberta"), ["travou", False]),
+            # sem a lista oficial dos elegiveis, o 0 da coluna nao prova que o nome e comum
+            ((L(1, 2, 0), False, "fechada"), ["trava_ou_leilao", False]),
+            ((L(1, 2, 1), False, "fechada"), ["leilao", False]),
+            # a coluna em_leilao (a lista oficial de leiloes) manda sobre a leitura
+            ((L(0, 0, 1, 1), True, "aberta"), ["leilao", True]),
+            ((L(1, 3, 0, 1), True, "fechada"), ["leilao", True]),
+            ((L(0, 0, 1), True, "aberta"), ["aberto", False]),
+            ((L(0, 0, 1), True, "fechada"), ["sem_visivel", False]),
+            ((L(2, 2, 1, 1), True, "fechada"), ["leilao", True]),
+            ((L(4, 0, 1), True, "fechada"), ["registrado", False]),
+            ((L(5, 0, 0), True, "aberta"), ["aguardando", False]),
+            ((L(7, 1, 0), True, "aberta"), ["pendente", False]),
+            # leitura de rodada com a lista publicada vale como aberta (a leitura manda)
+            ((L(0, 0, 0), True, "lista"), ["aberto", False]),
+        ]
+
+    def test_no_python(self):
+        from garimpo.casos.instantaneo import desfecho_da_linha
+        for (linha, com_lista, fase), (chave, anunciado) in self.casos():
+            dados = {"status": self.STATUS, "rodada": self.RODADA,
+                     "elegiveis": {"nomes": []} if com_lista else None}
+            with self.subTest(linha=linha, elegiveis=com_lista, fase=fase):
+                d = desfecho_da_linha(linha, dados, fase)
+                self.assertEqual([d.chave.value, d.anunciado], [chave, anunciado])
+
+    def test_no_python_linha_fora_do_status_e_sem_leitura(self):
+        from garimpo.casos.instantaneo import desfecho_da_linha
+        dados = {"status": self.STATUS, "elegiveis": {"nomes": []}}
+        self.assertEqual(desfecho_da_linha(self.linha(-1, e=1), dados, "lista").chave.value, "agendado")
+        self.assertEqual(desfecho_da_linha(self.linha(-1, e=1), dados, "lista").se_mais_um.value, "leilao")
+        self.assertEqual(desfecho_da_linha(self.linha(99), dados, "aberta").chave.value, "nao_lido")
+
+    @classmethod
+    def na_lista(cls, corpo, entrada=None, *, agora):
+        """`corpo` no node (_js) com os modulos da lista, o relogio em `agora` e window.Desfecho de verdade;
+        LINHA e a linha do tempo da RODADA, o canal de onde lista/fase.js tira a fase."""
+        linha = _linha_do_tempo.linha_do_tempo(cls.RODADA["inicio"], cls.RODADA["fim"],
+                                               gerado=agora, tem_leituras=True)
+        return _js(f"const LINHA = {json.dumps(linha)};\n" + corpo, entrada, agora=agora)
+
+    def test_no_navegador_igual_ao_python(self):
+        for fase, agora in self.RELOGIO.items():
+            casos = [(c, esperado) for c, esperado in self.casos() if c[2] == fase]
+            r = self.na_lista("""
+return entrada.map(({ linha, com_lista }) => {
+  L.estado.dados = { status: %s, rodada: %s, linha: LINHA, elegiveis: com_lista ? { nomes: [] } : null, itens: [] };
+  L.definirIndices(L.estado.dados.status);
+  const d = L.desfechoDaLinha(linha);
+  return [d.chave, d.anunciado];
+});""" % (json.dumps(self.STATUS), json.dumps(self.RODADA)),
+                [{"linha": linha, "com_lista": com_lista} for (linha, com_lista, _), _ in casos], agora=agora)
+            for ((linha, com_lista, _), esperado), d in zip(casos, r):
+                with self.subTest(linha=linha, elegiveis=com_lista, fase=fase):
+                    self.assertEqual(d, esperado)
+
+    def test_no_navegador_sem_leitura(self):
+        # o nome da rodada fora do instantaneo (NAO_VERIFICADO): na lista, agendado; depois, nao lido. O
+        # da previa fora do instantaneo tem a leitura da consulta da previa (estado 5), como no selo
+        corpo = """
+L.estado.dados = { status: %s, rodada: %s, linha: LINHA, elegiveis: { nomes: [] }, itens: [] };
+L.definirIndices(L.estado.dados.status);
+L.estado.previa = new Set(['previa.com.br']);
+const sem = (d, e) => L.desfechoDaLinha([d, L.NAO_VERIFICADO, 0, 50, e]);
+return [sem('x.com.br', 1).chave, sem('x.com.br', 1).seMaisUm, sem('previa.com.br', 0).chave];
+""" % (json.dumps(self.STATUS), json.dumps(self.RODADA))
+        r = [self.na_lista(corpo, agora=self.RELOGIO[fase]) for fase in ("lista", "aberta")]
+        self.assertEqual(r, [["agendado", "leilao", "aguardando"], ["nao_lido", None, "aguardando"]])
+
+
+class TestDesfechoNaLista(unittest.TestCase):
+    """A linha da pagina inicial pelo Desfecho: o selo (texto e classe), a etiqueta "elegivel" e os
+    filtros Joias e "Voltam na proxima rodada", com os modulos de site_modelo/lista/ de verdade."""
+
+    S = TestDesfechoDaLinha
+    L = staticmethod(TestDesfechoDaLinha.linha)
+
+    def rodar(self, fase, linhas, previa=()):
+        """[selo, etiqueta, em Joias, em Voltam] de cada linha, com o relogio na fase."""
+        return self.S.na_lista("""
+L.estado.dados = { status: %s, rodada: %s, linha: LINHA, elegiveis: { nomes: [] }, itens: [] };
+L.definirIndices(L.estado.dados.status);
+L.estado.previa = new Set(%s);
+return entrada.map((it) => [L.selo(it), L.etiquetaElegivel(it), L.FILTROS.joias(it), L.FILTROS.aguardando(it)]);
+""" % (json.dumps(self.S.STATUS), json.dumps(self.S.RODADA), json.dumps(list(previa))),
+            linhas, agora=self.S.RELOGIO[fase])
+
+    def selo(self, classe, texto):
+        return f'<span class="selo {classe}">{texto}</span>'
+
+    def test_rodada_aberta(self):
+        L, NV = self.L, -1
+        r = self.rodar("aberta", [L(0, 0, 1), L(0, 0, 0), L(1, 2, 0), L(1, 2, 1), L(2, 2, 1, 1), L(5, 0, 0),
+                                  ["x.com.br", NV, 0, 70, 1]])
+        sem_el, sem, comum, elegivel, leilao, aguardando, sem_leitura = r
+        self.assertEqual(sem_el[0], self.selo("sem_competicao", "sem competição"))
+        self.assertIn("com dois candidatos, vai a leilão em vez de travar", sem_el[1])
+        self.assertEqual(sem_el[2:], [True, False])
+        self.assertEqual(sem, [self.selo("sem_competicao", "sem competição"), "", False, False])
+        # dois visiveis ja decidem (candidatura nao se cancela, S3): o comum travou, o elegivel vai a leilao
+        self.assertEqual(comum, [self.selo("disputado", "travou"), "", False, False])
+        self.assertEqual(elegivel[0], self.selo("leilao", "vai a leilão"))
+        self.assertIn("já tem dois candidatos ou mais: vai a leilão nesta rodada", elegivel[1])
+        self.assertEqual(leilao, [self.selo("leilao", "em leilão"), "", False, False])
+        # status 5 com a rodada aberta: o ponto apagado
+        self.assertEqual(aguardando, [self.selo("registrado", "espera a próxima rodada"), "", False, True])
+        # nome da rodada fora do instantaneo: sem leitura, mas elegivel e elegivel
+        self.assertEqual(sem_leitura[0], self.selo("nao-verificado", "não lido"))
+        self.assertIn("com dois candidatos, vai a leilão em vez de travar", sem_leitura[1])
+
+    def test_rodada_fechada(self):
+        L, NV = self.L, -1
+        r = self.rodar("fechada", [L(0, 0, 1), L(1, 2, 0), L(1, 2, 1), L(4, 0, 1), L(5, 0, 0), L(2, 2, 1, 1),
+                                   ["previa.com.br", NV, 0, 70, 0], L(1, 2, 0, 1)], previa=["previa.com.br"])
+        sem_el, comum, elegivel, registrado, aguardando, leilao, previa, comum_na_lista = r
+        # fechada, sem candidato visivel nao convida mais: Joias esvazia
+        self.assertEqual(sem_el, [self.selo("sem_competicao", "fechou sem candidato visível"), "", False, False])
+        self.assertEqual(comum, [self.selo("disputado", "travou"), "", False, True])
+        # o elegivel disputado nao trava: vai a leilao, e fica fora de "Voltam na proxima rodada"
+        self.assertEqual(elegivel, [self.selo("leilao", "vai a leilão"), "", False, False])
+        # elegivel com um pedido so leva pela anuidade: o registro nao diz que houve leilao
+        self.assertEqual(registrado, [self.selo("registrado", "registrado"), "", False, False])
+        self.assertEqual(aguardando, [self.selo("disputado", "espera a próxima rodada"), "", False, True])
+        # leilao nao acaba junto com a rodada (L5)
+        self.assertEqual(leilao, [self.selo("leilao", "em leilão"), "", False, False])
+        # o nome da previa fora do instantaneo tem a leitura da previa, no selo e no filtro
+        self.assertEqual(previa, [self.selo("disputado", "espera a próxima rodada"), "", False, True])
+        # a lista oficial de leiloes manda sobre a leitura
+        self.assertEqual(comum_na_lista[0], self.selo("leilao", "em leilão"))
+
+    def test_lista_publicada(self):
+        L, NV = self.L, -1
+        sem_leitura, lido = self.rodar("lista", [["x.com.br", NV, 0, 70, 1], L(0, 0, 0)])
+        self.assertEqual(sem_leitura[0], self.selo("nao-verificado", "na lista"))
+        self.assertIn("com dois candidatos, vai a leilão em vez de travar", sem_leitura[1])
+        # a leitura de rodada manda sobre o relogio
+        self.assertEqual(lido[0], self.selo("sem_competicao", "sem competição"))
+
+
+class TestDesfechoNoAppLocal(unittest.TestCase):
+    """O selo do app local (web/app.js, servido por app.py sem build) e o curto do Desfecho."""
+
+    def test_selo(self):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        roteiro = r"""
+const vm = require('vm'), fs = require('fs');
+globalThis.window = globalThis;
+const el = () => ({ addEventListener() {}, setAttribute() {}, classList: { add() {}, remove() {}, toggle() {} },
+  style: { setProperty() {} }, dataset: {}, textContent: '', value: '' });
+globalThis.document = { querySelector: el, querySelectorAll: () => [], getElementById: el, addEventListener() {} };
+globalThis.fetch = () => new Promise(() => {});
+globalThis.setInterval = () => 0;
+globalThis.ligarTema = () => {};       // do script inline do index.html
+for (const f of ['web/desfecho.js', 'web/linha-do-tempo.js']) new Function('module', fs.readFileSync(f, 'utf8'))(undefined);   // o caminho do navegador
+vm.runInThisContext(fs.readFileSync('web/app.js', 'utf8'), { filename: 'web/app.js' });
+const r = vm.runInThisContext(`
+  const linhas = [
+    { status: 'LIBERACAO_DISPUTADA', candidatos: 3, elegivel: 0, em_leilao: 0 },
+    { status: 'LIBERACAO_DISPUTADA', candidatos: 3, elegivel: 1, em_leilao: 0 },
+    { status: 'LIBERACAO_LIVRE', candidatos: 0, elegivel: 1, em_leilao: 1 },
+    { status: 'LIBERACAO_LIVRE', candidatos: 0, elegivel: 0, em_leilao: 0 },
+    { status: 'LIMITADO', candidatos: null, elegivel: 0, em_leilao: 0 },
+    { status: null, candidatos: null, elegivel: 0, em_leilao: 0 },
+  ];
+  estado.linha = LINHA;
+  Date.now = () => Date.parse('2026-10-16T12:00:00Z');
+  const aberta = linhas.map(selo);
+  const regua = [faseDaRodada(LINHA).fase];
+  Date.now = () => Date.parse('2026-10-13T12:00:00Z');
+  regua.push(faseDaRodada(LINHA));
+  Date.now = () => Date.parse('2026-10-20T12:00:00Z');
+  regua.push(faseDaRodada(LINHA).fase);
+  Date.now = () => Date.parse('2026-10-22T12:00:00Z');
+  regua.push(faseDaRodada(LINHA).fase);
+  Date.now = () => Date.parse('2026-10-25T12:00:00Z');
+  const fechada = linhas.map(selo);
+  regua.push(faseDaRodada(LINHA).fase);
+  [aberta, fechada, regua];
+`);
+process.stdout.write(JSON.stringify(r));
+"""
+        from garimpo.dominio import linha_do_tempo
+        linha = linha_do_tempo.linha_do_tempo("2026-10-14T15:00:00-03:00", "2026-10-21T15:00:00-03:00",
+                                              gerado="2026-10-16T12:00:00Z", tem_leituras=True)
+        roteiro = roteiro.replace("LINHA", json.dumps(linha))
+        r = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True,
+                           cwd=os.path.dirname(os.path.abspath(__file__)))
+        aberta, fechada, regua = json.loads(r.stdout)
+        # a regua do app pela Linha do tempo: lista, aberta, fim (48 h), assentando, entre
+        self.assertEqual(regua[0], "aberta")
+        self.assertEqual(regua[1]["fase"], "lista")
+        self.assertEqual(regua[1]["completo"], "A lista saiu. As candidaturas abrem dia 14/10 as 15:00.")
+        self.assertEqual(regua[2:], ["fim", "assentando", "entre"])
+        selo = lambda c, t: f'<span class="selo {c}">{t}</span>'
+        self.assertEqual(aberta, [selo("disputado", "travou"), selo("leilao", "vai a leilão"),
+                                  selo("leilao", "em leilão"), selo("sem_competicao", "sem competição"),
+                                  selo("erro", "não lido"), selo("desconhecido", "não lido")])
+        self.assertEqual(fechada[3], selo("sem_competicao", "fechou sem candidato visível"))
+        self.assertEqual(fechada[1], selo("leilao", "vai a leilão"))
 
 
 class TestDisputa(unittest.TestCase):
@@ -4507,7 +7900,7 @@ class TestDisputa(unittest.TestCase):
 
     RAIZ = os.path.dirname(__file__)
 
-    def node(self, roteiro, respostas=None, extra=""):
+    def node(self, roteiro, respostas=None):
         import shutil
         node = shutil.which("node")
         if not node:
@@ -4568,13 +7961,9 @@ const ctx = {
 };
 ctx.window = ctx;
 vm.createContext(ctx);
-vm.runInContext(fs.readFileSync(ARQUIVO, 'utf8'), ctx);
-vm.runInContext(EXTRA, ctx);
+for (const f of ARQUIVOS) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx);
 const D = ctx.Disputa;
-// funcoes extras (de outro arquivo, ex. consultarRdap do app.js) rodam
-// DENTRO do contexto sandboxado tambem, para 'window' resolver la: expostas
-// aqui so como atalho para o roteiro do teste (que roda no node de fora).
-const consultarRdap = ctx.consultarRdap;
+const R = ctx.Rdap;
 const dialogo = () => dlg;
 const esperarAte = async (pred, tentativas) => {
   for (let i = 0; i < (tentativas || 400); i++) {
@@ -4584,18 +7973,16 @@ const esperarAte = async (pred, tentativas) => {
   return false;
 };
 (async () => {
-""".replace("ARQUIVO", json.dumps(os.path.join(self.RAIZ, "web", "disputa.js")))
-        preparo = preparo.replace("RESPOSTAS", json.dumps(respostas or {})).replace("EXTRA", json.dumps(extra))
+""".replace("ARQUIVOS", json.dumps([os.path.join(self.RAIZ, "web", f) for f in ("rdap.js", "disputa.js")]))
+        preparo = preparo.replace("RESPOSTAS", json.dumps(respostas or {}))
         p = subprocess.run([node, "-e", preparo + roteiro + "\n})();"], capture_output=True, text=True)
         if p.returncode != 0:
             self.fail(p.stderr)
         return json.loads(p.stdout)
 
     def test_429_no_domain_bloqueia_5_min_e_e_a_mesma_mensagem_da_conferencia(self):
-        # um 429 no /domain/ (aqui, o de "quem disputa") bloqueia
-        # tambem consultarRdap (app.js), que usa a mesma window.Disputa.consultar
-        app_js = _fonte_da_lista()
-        consultar_rdap = re.search(r"async function consultarRdap\(dominio\) \{.*?\n\}", app_js, re.S).group(0)
+        # um 429 no /domain/ (aqui, o de "quem disputa") bloqueia tambem
+        # Rdap.estado, por onde a conferencia da lista e a ficha consultam
         respostas = {
             "domain/a.com.br": [429, {"nicbr-rate-limit-exceeded": "true"}, None],
             "domain/b.com.br": [200, {"nicbr-resource": ""}, {"objectClassName": "domain", "status": ["active"]}],
@@ -4604,13 +7991,13 @@ const esperarAte = async (pred, tentativas) => {
 let erro1 = null;
 try { await D.consultar('domain/a.com.br'); } catch (e) { erro1 = e.message; }
 let erro2 = null;
-try { await consultarRdap('b.com.br'); } catch (e) { erro2 = e.message; }
+try { await R.estado('b.com.br'); } catch (e) { erro2 = e.message; }
 process.stdout.write(JSON.stringify({
   erro1, erro2, bloqueado: D.bloqueado(), mensagem: D.mensagemBloqueio(), chamadas,
 }));
-""", respostas, extra=consultar_rdap)
+""", respostas)
         self.assertEqual(r["erro1"], "Não deu para conferir agora; tente de novo em 5 min.")
-        self.assertEqual(r["erro2"], r["erro1"])          # mesma mensagem em consultarRdap
+        self.assertEqual(r["erro2"], r["erro1"])          # mesma mensagem em Rdap.estado
         self.assertEqual(r["mensagem"], r["erro1"])
         self.assertTrue(r["bloqueado"])
         # a 2a chamada nem saiu: nenhuma consulta nova ao RDAP durante o bloqueio
@@ -4671,12 +8058,13 @@ process.stdout.write(JSON.stringify({
             "domain/a.com.br?ticket=1": [200, {}, {
                 "entities": [{"roles": ["registrant"], "publicIds": [{"type": "cpf", "identifier": "1.***-00"}],
                              "vcardArray": ["vcard", [["fn", {}, "text", "Nao Deveria Aparecer"]]]}]}],
-            "domain/b.com.br": [200, {}, {"publicIds": []}],
+            "domain/b.com.br": [200, {"nicbr-resource": "release-process-running;date=2026-10-21T18:00:00Z"},
+                                {"objectClassName": "domain"}],
         }
         r = self.node("""
 D.abrir('a.com.br');
 D.abrir('b.com.br');
-await esperarAte(() => /nenhum ticket/.test(dialogo().querySelector('#disputa-status').textContent));
+await esperarAte(() => /Nenhum candidato visível/.test(dialogo().querySelector('#disputa-status').textContent));
 process.stdout.write(JSON.stringify({
   titulo: dialogo().querySelector('#disputa-titulo').textContent,
   status: dialogo().querySelector('#disputa-status').textContent,
@@ -4685,7 +8073,7 @@ process.stdout.write(JSON.stringify({
 }));
 """, respostas)
         self.assertEqual(r["titulo"], "Quem disputa b.com.br")
-        self.assertEqual(r["status"], "nenhum ticket visível para este nome.")
+        self.assertIn("Nenhum candidato visível agora.", r["status"])
         self.assertNotIn("Nao Deveria Aparecer", r["corpo"])
         self.assertIn("https://rdap.registro.br/domain/a.com.br", r["chamadas"])
         self.assertIn("https://rdap.registro.br/domain/b.com.br", r["chamadas"])
@@ -4709,10 +8097,27 @@ process.stdout.write(JSON.stringify({
     def abrir(self, nome, respostas):
         return self.node(self.ROTEIRO_ABRIR.replace("NOME", json.dumps(nome)), respostas)
 
-    def test_registrado_sem_ticket_explica_com_a_data_do_registro(self):
+    def test_pedido_nao_pago_sem_ticket_explica_com_a_data_do_pedido(self):
+        """R13, medido em 01/10/2026: pedido ainda nao pago tem o objeto
+        `domain` so com o `registration` (a hora do pedido), sem `active` e
+        sem `expiration`; 36 de 36 nomes com status 1 no avail."""
         r = self.abrir("cagada.com.br", {"domain/cagada.com.br": [200, {}, {
             "objectClassName": "domain", "ldhName": "cagada.com.br",
             "events": [{"eventAction": "registration", "eventDate": "2026-09-16T18:23:14Z"}],
+            "entities": [{"roles": ["registrant"]}, {"roles": ["technical"]}]}]})
+        self.assertEqual(r["status"], "Há um pedido de registro feito em 16/09/2026, 15:23, ainda não pago: "
+                                      "o RDAP mostra o nome sem vencimento e sem o ticket. Se o pagamento não "
+                                      "sair, o nome volta a ficar livre. O número da lista é de uma leitura "
+                                      "feita há 3 d.")
+        self.assertTrue(r["maisOculto"])
+        self.assertTrue(r["caixaOculta"])
+
+    def test_registrado_sem_ticket_explica_com_a_data_do_registro(self):
+        """Pago: `active` e `expiration` no RDAP (liberados.com.br, 01/10/2026)."""
+        r = self.abrir("cagada.com.br", {"domain/cagada.com.br": [200, {}, {
+            "objectClassName": "domain", "ldhName": "cagada.com.br", "status": ["active"],
+            "events": [{"eventAction": "registration", "eventDate": "2026-09-16T18:23:14Z"},
+                       {"eventAction": "expiration", "eventDate": "2027-09-16T18:23:14Z"}],
             "entities": [{"roles": ["registrant"]}, {"roles": ["technical"]}]}]})
         self.assertEqual(r["status"], "Este nome já está registrado (o RDAP dá 16/09/2026, 15:23 como data "
                                       "do registro) e o RDAP não lista mais o ticket do pedido. O número da lista "
@@ -4752,6 +8157,43 @@ process.stdout.write(JSON.stringify({
                                                         {"objectClassName": "domain", "status": ["pending create"]}]})
         self.assertIn("zero aqui pode ser um", r["status"])
 
+    def test_painel_le_o_cabecalho_como_as_outras_telas(self):
+        """Agendado e reservado respondem 200 com o objeto vazio (medidos em
+        12/10 e 11/10/2026): nao sao pedido de registro."""
+        vazio = {"objectClassName": "domain"}
+        r = self.abrir("a.com.br", {"domain/a.com.br": [
+            200, {"nicbr-resource": "release-process-scheduled;date=2026-10-14T18:00:00Z"}, vazio]})
+        self.assertTrue(r["status"].startswith("Este nome está na lista da próxima rodada, que ainda não abriu "
+                                               "(abre em 14/10/2026, 15:00)"))
+        r = self.abrir("b.com.br", {"domain/b.com.br": [200, {"nicbr-resource": "reserved-cg"}, vazio]})
+        self.assertTrue(r["status"].startswith("Este nome está reservado pelo Comitê Gestor"))
+        r = self.abrir("c.com.br", {"domain/c.com.br": [200, {"nicbr-resource": "blocked-word-ugly"}, vazio]})
+        self.assertTrue(r["status"].startswith("O Registro.br não aceita pedido para este nome: ele é uma palavra de baixo calão."))
+        # 404 com codigo nao e livre, e resposta que ninguem conhece nao vira pedido
+        r = self.abrir("d.com.br", {"domain/d.com.br": [404, {"nicbr-resource": "release-process-waiting"}, None]})
+        self.assertTrue(r["status"].startswith("Este nome travou e espera a próxima rodada"))
+        r = self.abrir("e.com.br", {"domain/e.com.br": [200, {"nicbr-resource": "codigo-novo"}, vazio]})
+        self.assertTrue(r["status"].startswith("O Registro.br respondeu de um jeito que o Liberados ainda não lê (código codigo-novo)."))
+        # com dono, em qualquer situacao: registrado, e a data do registro
+        eventos = [{"eventAction": "registration", "eventDate": "2019-03-02T12:00:00Z"},
+                   {"eventAction": "expiration", "eventDate": "2026-06-02T12:00:00Z"}]
+        for status in ("active", "inactive", "nicbr inactive court order"):
+            r = self.abrir("f.com.br", {"domain/f.com.br": [200, {}, {**vazio, "status": [status], "events": eventos}]})
+            self.assertTrue(r["status"].startswith("Este nome já está registrado (o RDAP dá 02/03/2019, 09:00"), status)
+
+    def test_limite_com_200_tambem_bloqueia(self):
+        # no limite o RDAP responde 200 com o objeto cortado e o cabecalho
+        # Nicbr-Rate-Limit-Exceeded (visto em 12/10/2026): nao e dado para ler
+        respostas = {"domain/a.com.br": [200, {"nicbr-rate-limit-exceeded": "1"},
+                                         {"objectClassName": "domain", "status": ["active"]}]}
+        r = self.node("""
+let erro = null;
+try { await R.estado('a.com.br'); } catch (e) { erro = e.message; }
+process.stdout.write(JSON.stringify({ erro, bloqueado: D.bloqueado() }));
+""", respostas)
+        self.assertEqual(r["erro"], "Não deu para conferir agora; tente de novo em 5 min.")
+        self.assertTrue(r["bloqueado"])
+
     def test_carregar_mais_escondido_vence_o_css(self):
         # .conferir (extra.css) e inline-block e vencia o [hidden] do navegador
         css = open(os.path.join(self.RAIZ, "web", "style.css"), encoding="utf-8").read()
@@ -4762,15 +8204,52 @@ process.stdout.write(JSON.stringify({
         por linha, ao lado do selo (carimboDaLinha), e nao se repete embaixo
         da contagem. Na contagem, o 'lido ha' fica no texto para leitor de
         tela."""
-        js = _fonte_da_lista()
-        funcao = re.search(r"function competindo\(it\) \{.*?\n\}", js, re.S).group(0)
-        self.assertIn("const ao = lido ? `, lido ${lido}` : '';", funcao)
-        # >=2, 0 e n (Disputa e o texto de reserva) levam o "lido ha"
-        self.assertGreaterEqual(funcao.count("${esc(ao)}") + funcao.count("${ao}") + funcao.count("quantos + ao"), 4)
-        self.assertNotIn("idade-contagem", funcao)
-        self.assertIn("'1 candidato'", funcao)
-        linha = re.search(r"function linha\(it\) \{.*?\n\}", js, re.S).group(0)
-        self.assertEqual(linha.count("carimboDaLinha(it)"), 1)
+        r = _lista_js("""
+            const lida = Math.floor(Date.now() / 1000) - 7200;
+            const linha = (s, c) => ['x.com.br', s, c, 50, 0, [], 0, 0, lida, 0, 0, 0, 0, 0, 0, 0];
+            montar([]);
+            const casos = [linha(L.iDisputado, 3), linha(L.iSemComp, 0), linha(L.iDisputado, 1), linha(L.iLeilao, 1)];
+            const sem = casos.map((it) => L.competindo(it));
+            window.Disputa = { contagem: (d, n, classe, texto) => `[${texto}]` };
+            return { sem, com: casos.map((it) => L.competindo(it)), linha: L.linha(casos[0]) };""")
+        # n, 0 e >=2, com o Disputa e no texto de reserva, levam o "lido ha"
+        for html in r["sem"] + r["com"]:
+            self.assertIn(", lido há 2 h", html)
+            self.assertNotIn("idade-contagem", html)
+        self.assertIn("1 candidato, lido", r["sem"][2])
+        self.assertIn("[1 candidato, lido", r["com"][2])
+        # a idade visivel e uma por linha, ao lado do selo
+        self.assertEqual(r["linha"].count('class="idade'), 1)
+        self.assertEqual(r["linha"].count("há 2 h"), 2)       # a do selo e a do leitor de tela
+
+    def test_leilao_sem_contagem_lida_tambem_abre_quem_disputa(self):
+        """Em leilao pela lista oficial e ainda sem a contagem lida, a linha mostra '≥2'. Ele abre o
+        painel de quem disputa como qualquer outra contagem: o painel consulta no navegador e nao
+        depende do numero (15/10/2026, o '≥2' era texto e nao abria nada)."""
+        r = _lista_js("""
+            const linha = (c) => ['x.com.br', L.iLeilao, c, 50, 0, [], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            montar([]);
+            window.Disputa = { contagem: (d, n, classe) => `[${d}|${n}|${classe}]` };
+            return [0, 1].map((c) => L.competindo(linha(c)));""")
+        self.assertEqual(r, ["[x.com.br|≥2|competindo-pouco]"] * 2)
+
+    def test_dez_do_servidor_e_o_teto_do_avail_nao_a_contagem(self):
+        """20/10/2026: 40 leiloes mostravam '10 candidatos' que, conferidos no navegador, eram
+        17, 18, 28. O avail para em 10 (A3) e o servidor reconta so uns 20 nomes por execucao:
+        um 10 vindo dele e '>=10'. Leitura deste navegador (ao vivo ou guardada) e exata."""
+        r = _lista_js("""
+            const linha = (d, c) => [d, L.iLeilao, c, 50, 0, [], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            montar([]);
+            L.estado.aoVivo.add('vivo.com.br');
+            L.estado.doNavegador.add('guardado.com.br');
+            window.Disputa = { contagem: (d, n, classe, texto) => `[${d}|${n}|${texto}]` };
+            const dados = ['servidor.com.br', 'vivo.com.br', 'guardado.com.br'].map((d) => L.competindo(linha(d, 10)));
+            return { dados, onze: L.competindo(linha('onze.com.br', 11)), nove: L.competindo(linha('nove.com.br', 9)) };""")
+        self.assertEqual(r["dados"][0], "[servidor.com.br|≥10|pelo menos 10 candidatos, muitos candidatos]")
+        self.assertEqual(r["dados"][1], "[vivo.com.br|10|10 candidatos, lido agora, muitos candidatos]")
+        self.assertEqual(r["dados"][2], "[guardado.com.br|10|10 candidatos, muitos candidatos]")
+        self.assertTrue(r["onze"].startswith("[onze.com.br|11|11 candidatos"))
+        self.assertTrue(r["nove"].startswith("[nove.com.br|9|9 candidatos"))
 
 class TestPontoCom(unittest.TestCase):
     """O .com do mesmo nome (web/pontocom.js): interruptor, lote e ficha, tudo no navegador."""
@@ -4808,14 +8287,15 @@ class TestPontoCom(unittest.TestCase):
     def js(self):
         return open(os.path.join(self.RAIZ, "web", "pontocom.js"), encoding="utf-8").read()
 
-    def node(self, roteiro, respostas=None, pilulas=None):
+    def node(self, roteiro, respostas=None, pilulas=None, ligado_inicial="'0'"):
         import shutil
         node = shutil.which("node")
         if not node:
             self.skipTest("sem node")
         # o modulo roda num contexto com o minimo de navegador: fetch de
-        # mentira (respostas por URL, e conta as chamadas), DOM vazio, sem
-        # localStorage (como numa aba que o bloqueia). `pilulas` (fqdns do
+        # mentira (respostas por URL, e conta as chamadas), DOM vazio e um
+        # localStorage que diz "desligado" (a conferencia nasce ligada desde
+        # 04/10/2026; os roteiros comecam desligados e ligam). `pilulas` (fqdns do
         # .com) simula quem esta na tela para [data-com]; o roteiro dispara
         # o MutationObserver de verdade chamando `disparar()`.
         preparo = """
@@ -4823,17 +8303,25 @@ const vm = require('vm');
 const fs = require('fs');
 const chamadas = [];
 const classes = [];
+const eventos = [];
 const respostas = RESPOSTAS;
 const pilulas = PILULAS.map((f) => ({ dataset: { com: f }, nodeType: 1,
   matches: (sel) => sel === '[data-com]', querySelector: () => null }));
 let observador = null;
 const disparar = () => observador && observador([{ addedNodes: pilulas }]);
+// uma busca sem resultado: a tabela some e nenhuma pilula chega
+const esvaziar = () => { const saiu = pilulas.splice(0); observador && observador([{ addedNodes: [], removedNodes: saiu }]); };
+let atraso = 0;                       // ms por consulta, para pegar o lote andando
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 const ctx = {
   URL, Promise, Map, Set, String, Date, Array, Object, JSON, Math, Intl, console, setTimeout, clearTimeout,
   CSS: { escape: (s) => s },
+  localStorage: { getItem: (k) => (k === 'pontocom:ligado' ? LIGADO_INICIAL : null), setItem() {} },
+  CustomEvent: class { constructor(tipo, o) { this.type = tipo; this.detail = o && o.detail; } },
   MutationObserver: class { constructor(cb) { observador = cb; } observe() {} },
   document: {
     addEventListener() {},
+    dispatchEvent: (ev) => eventos.push(ev.type),
     querySelectorAll: (sel) => sel === '[data-com]' ? pilulas : [],
     querySelector: () => null, activeElement: null,
     createElement: () => ({ setAttribute() {}, addEventListener() {} }),
@@ -4842,6 +8330,7 @@ const ctx = {
   },
   fetch: async (url) => {
     chamadas.push(url);
+    if (atraso) await esperar(atraso);
     const nome = url.split('/').pop().toLowerCase();
     const [status, json] = respostas[nome] || [404, null];
     return { status, json: async () => json };
@@ -4854,9 +8343,99 @@ const P = ctx.PontoCom;
 (async () => {
 """.replace("ARQUIVO", json.dumps(os.path.join(self.RAIZ, "web", "pontocom.js")))
         preparo = preparo.replace("RESPOSTAS", json.dumps(respostas or {})).replace("PILULAS", json.dumps(pilulas or []))
+        preparo = preparo.replace("LIGADO_INICIAL", ligado_inicial)
         saida = subprocess.run([node, "-e", preparo + roteiro + "\n})();"],
                                capture_output=True, text=True, check=True).stdout
         return json.loads(saida)
+
+    def test_conferencia_nasce_ligada(self):
+        """04/10/2026: a conferencia do .com nasce ligada, tambem com o storage
+        bloqueado; so fica desligada para quem a desligou (o aparelho lembra)."""
+        r = self.node("process.stdout.write(JSON.stringify(P.ligado()));", ligado_inicial="null")
+        self.assertIs(r, True)
+        r = self.node("process.stdout.write(JSON.stringify(P.ligado()));", ligado_inicial="'0'")
+        self.assertIs(r, False)
+
+    def test_na_web_na_ficha_com_data_e_denominador(self):
+        """
+        A faixa do .com no grafo vem da linha da lista (data-web) e o grafo,
+        do dados.json (PontoCom.grafo). Fora do grafo a ficha fica calada:
+        "o CommonCrawl nao viu" nao e "o .com nao existe".
+        """
+        r = self.node("""
+const sem = P.textoNaWeb(2);
+P.grafo = { grafo: 'jul-set/2026', total: 133241980 };
+process.stdout.write(JSON.stringify([sem, P.textoNaWeb(0), P.textoNaWeb(1), P.textoNaWeb(2),
+  P.textoNaWeb('2'), P.botao('carro.com.br', 2), P.botao('carro.com.br'),
+  P.textoNaWeb(3), P.textoNaWeb(4), P.textoNaWeb(5), P.textoNaWeb(6)]));""")
+        sem_grafo, fora, no_grafo, citado, citado_texto, com_faixa, sem_faixa, cem, dez, mil, top100 = r
+        self.assertIn("entre os 100 domínios mais citados", top100)
+        self.assertIn("entre os 100 mil domínios mais citados", cem)
+        self.assertIn("entre os 10 mil domínios mais citados", dez)
+        self.assertIn("entre os 1 mil domínios mais citados", mil)
+        self.assertEqual((sem_grafo, fora), ("", ""))
+        self.assertIn("aparece no mapa de links da web, de 133,2 milhões de domínios", no_grafo)
+        self.assertIn("1 milhão de domínios mais citados", citado)
+        self.assertEqual(citado, citado_texto)
+        for t in (no_grafo, citado):
+            self.assertIn("133,2 milhões", t)
+            self.assertIn("jul-set/2026", t)
+            self.assertNotIn("livre", t)
+        self.assertIn('data-web="2"', com_faixa)
+        self.assertNotIn("data-web", sem_faixa)
+        # o lote troca cada pilula pelo repintar(); a faixa so existe na
+        # pilula antiga, e sem passa-la a ficha aberta depois do lote perde
+        # a linha "Na web" (o harness nao tem template para rodar a troca)
+        repintar = re.search(r"function repintar\(fqdn\) \{.*?\n  \}", self.js(), re.S).group(0)
+        self.assertIn("botao(fqdn, el.dataset.web)", repintar)
+
+    def test_filtro_agora_confere_o_resto_da_lista(self):
+        """
+        O filtro ".com agora" (lista) chama ampliar() com a lista filtrada:
+        confere so quem nao tem resultado, na ordem da lista, um .com por
+        rotulo, e pula quem deu erro (senao o "conferir mais" pararia de novo
+        nele). Cada resultado avisa a lista.
+        """
+        r = self.node("""
+P.alternar();
+await P.conferir('a.com'); await P.conferir('b.com'); await P.conferir('c.com');
+const antes = chamadas.length;
+const mudouAntes = eventos.filter((e) => e === 'pontocom:mudou').length;
+await P.ampliar(['a.com.br', 'b.com.br', 'c.com.br', 'd.com.br', 'e.net.br', 'd.app.br']);
+process.stdout.write(JSON.stringify({
+  antes, novas: chamadas.slice(antes).map((u) => u.split('/').pop()),
+  mudou: eventos.filter((e) => e === 'pontocom:mudou').length - mudouAntes,
+  eventos: [...new Set(eventos)], restam: P.restam(), conferindo: P.conferindo(),
+  agora: ['a.com.br', 'd.app.br', 'c.com.br', 'zz.com.br'].map(P.estadoDoNome),
+  limite: P.LIMITE,
+}));""", {"a.com": [200, self.VERISIGN], "b.com": [200, self.VERISIGN], "c.com": [500, None]})
+        self.assertEqual(r["antes"], 3)
+        self.assertEqual(r["novas"], ["d.com", "e.com"])
+        self.assertEqual(r["mudou"], 2)
+        self.assertIn("pontocom:alternado", r["eventos"])
+        self.assertIn("pontocom:lote", r["eventos"])
+        self.assertEqual((r["restam"], r["conferindo"]), (0, False))
+        self.assertEqual(r["agora"], ["com_dono", "livre", "erro", ""])
+        self.assertEqual(r["limite"], 200)   # F7: 200 seguidas sem 429
+
+    def test_lista_vazia_para_o_lote_da_pagina(self):
+        """
+        Busca sem resultado: a tabela some e nenhuma
+        pilula chega. O lote da pagina anterior tem de parar e a linha de
+        progresso sair, em vez de seguir "conferindo o .com: 89 de 139" com
+        a lista vazia e consultando nomes que ninguem ve.
+        """
+        nomes = [f"n{i}.com" for i in range(20)]
+        r = self.node("""
+atraso = 60;
+P.alternar();
+await esperar(100);
+esvaziar();
+await esperar(900);
+process.stdout.write(JSON.stringify({ chamadas: chamadas.length, conferindo: P.conferindo() }));""",
+                      pilulas=nomes)
+        self.assertFalse(r["conferindo"])
+        self.assertLess(r["chamadas"], 12)   # sem a correcao, os 20
 
     def test_rotulo_serve_para_toda_extensao_br(self):
         r = self.node("process.stdout.write(JSON.stringify(['carro.com.br', 'Carro.app.br', "
@@ -4990,16 +8569,199 @@ process.stdout.write(JSON.stringify({ depoisDeLigar, depoisDoObservador, depoisD
         self.assertLess(ferramenta.scripts.index("pontocom.js"), ferramenta.scripts.index("lista/app.js"))
         import exportar_site
         self.assertIn("pontocom.js", exportar_site.COMPARTILHADOS)
-        for pagina in (os.path.join(modelo, "conteudo", "ferramenta.html"), os.path.join(self.RAIZ, "web", "index.html")):
-            html = open(pagina, encoding="utf-8").read()
-            self.assertRegex(html, r'data-pontocom-alternar aria-pressed="false"')
+        site = open(os.path.join(modelo, "conteudo", "ferramenta.html"), encoding="utf-8").read()
+        local = open(os.path.join(self.RAIZ, "web", "index.html"), encoding="utf-8").read()
+        for html in (site, local):
             self.assertIn("data-pontocom-status", html)
+        # o app local liga pelo interruptor; o site, pelo seletor "conferir o
+        # .com" ("conferir agora" e as opcoes que filtram ligam a conferencia)
+        self.assertRegex(local, r'data-pontocom-alternar aria-pressed="false"')
+        self.assertNotIn("data-pontocom-alternar", site)
+        self.assertIn('<option value="conferir"', site)
+        self.assertEqual(_lista_js("return L.CONFERIR_COM;"), "conferir")
+        self.assertIn('<option value="conferir"', site)
+        self.assertIn("aoEscolher: escolherComAgora", _fonte_do_modulo("app"))   # a ligacao, no app.js
+
+    def test_dois_seletores_do_com_sao_independentes(self):
+        """04/10/2026: o .com tem dois seletores. O de conferir liga a
+        conferencia com qualquer opcao e a desliga com "nao conferir"; o dos
+        links troca so a faixa da web, que vai ao endereco. Um nao mexe no
+        outro."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        saida = _lista_js("""
+            montar([]);
+            Object.assign(L.estado, { com: '', comAgora: '', pagina: 3 });
+            let ligado = false;
+            window.PontoCom = { ligado: () => ligado,
+              alternar: () => { ligado = !ligado; if (!ligado) L.estado.comAgora = ''; },
+              botao: (d, f) => `<pc ${d} ${f}>`, ampliar: () => {}, estadoDoNome: () => '', restam: () => 0,
+              conferindo: () => false };
+            const foto = () => ({ agora: L.opcaoDoComAgora(), web: $('#com').value, ligado });
+            const r = [];
+            L.escolherComAgora('livre'); r.push(foto());
+            L.escolherComWeb('cem'); r.push(foto());
+            L.escolherComAgora('a_venda'); r.push(foto());
+            L.escolherComAgora('conferir'); r.push(foto());
+            L.escolherComAgora(''); r.push(foto());
+            L.escolherComWeb(''); r.push(foto());
+            L.escolherComWeb('nada'); r.push(foto());
+            const it = ['x.com.br', L.iSemComp, 0, 50, 0, [], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            it[L.CM] = 2;
+            return { r, pagina: L.estado.pagina, linha: L.linha(it) };""")
+        r = saida["r"]
+        self.assertEqual(r[0], {"agora": "livre", "web": "", "ligado": True})
+        self.assertEqual(r[1], {"agora": "livre", "web": "cem", "ligado": True})
+        self.assertEqual(r[2], {"agora": "a_venda", "web": "cem", "ligado": True})
+        self.assertEqual(r[3], {"agora": "conferir", "web": "cem", "ligado": True})
+        self.assertEqual(r[4], {"agora": "", "web": "cem", "ligado": False})   # nao conferir desliga
+        self.assertEqual(r[5], {"agora": "", "web": "", "ligado": False})
+        self.assertEqual(r[6], r[5])                                          # valor desconhecido nao muda nada
+        self.assertEqual(saida["pagina"], 0)
         self.assertIn('src="/static/pontocom.js"', open(os.path.join(self.RAIZ, "web", "index.html"), encoding="utf-8").read())
-        self.assertIn("window.PontoCom.botao(", _fonte_da_lista())
+        self.assertIn("<pc x.com.br 2>", saida["linha"])          # a linha leva o .com do PontoCom
         self.assertIn("window.PontoCom.botao(",
                       open(os.path.join(self.RAIZ, "web", "app.js"), encoding="utf-8").read())
         css = open(os.path.join(self.RAIZ, "web", "style.css"), encoding="utf-8").read()
         self.assertIn(":root:not(.com-ligado) .pontocom { display: none; }", css)
+
+
+class TestPontoComNoGrafo(unittest.TestCase):
+    """O .com do mesmo nome no grafo do CommonCrawl (garimpo/dominio/pontocom.py)."""
+
+    RAIZ = os.path.dirname(os.path.abspath(__file__))
+
+    def test_indice_ida_e_volta(self):
+        from garimpo.dominio import pontocom
+        achados = [pontocom.NaWeb("zeta", 60_000_000, 61_000_000, 2),
+                   pontocom.NaWeb("alfa", 900_000, 950_000, 40)]
+        texto = pontocom.texto("jul-set/2026", 133_241_980, achados)
+        # deterministico: o mesmo grafo da o mesmo arquivo, em ordem de rotulo
+        self.assertEqual(texto, pontocom.texto("jul-set/2026", 133_241_980, reversed(achados)))
+        self.assertTrue(texto.startswith("# jul-set/2026\t133241980\nalfa\t"))
+        grafo, total, lidos = pontocom.ler(texto + "quebrada\tx\t1\t2\nsobra\t1\n")
+        self.assertEqual((grafo, total), ("jul-set/2026", 133_241_980))
+        self.assertEqual(set(lidos), {"alfa", "zeta"})
+        self.assertEqual(lidos["alfa"].hosts, 40)
+
+    def test_faixa_pelo_corte_dos_links(self):
+        from garimpo.dominio import links, pontocom
+        self.assertEqual(pontocom.faixa(links.FORTE), pontocom.CITADO)
+        self.assertEqual(pontocom.faixa(links.FORTE + 1), pontocom.NO_GRAFO)
+        # um corte por ordem de grandeza: 1 milhao, 100 mil, 10 mil, 1 mil
+        self.assertEqual([pontocom.faixa(h) for h in (100_001, 100_000, 10_000, 1_001, 1_000, 101, 100, 1)],
+                         [2, 3, 4, 4, 5, 5, 6, 6])
+        self.assertEqual(pontocom.chave("carro"), "com.carro")
+
+    def _repositorio(self, texto):
+        from garimpo.adaptadores import dicionarios
+        pasta = tempfile.mkdtemp()
+        caminho = os.path.join(pasta, "pontocom.txt")
+        if texto is not None:
+            with open(caminho, "w", encoding="utf-8") as f:
+                f.write(texto)
+        try:
+            return dicionarios.Repositorio(pasta, pontocom=caminho).pontocom()
+        finally:
+            import shutil
+            shutil.rmtree(pasta)
+
+    def test_repositorio_le_faixas_e_o_grafo(self):
+        from garimpo.dominio import pontocom
+        texto = pontocom.texto("jul-set/2026", 1000, [pontocom.NaWeb("carro", 10, 11, 1),
+                                                      pontocom.NaWeb("bicharia", 2_000_000, 1, 1)])
+        com, grafo = self._repositorio(texto)
+        self.assertEqual(com, {"carro": 6, "bicharia": 1})   # posicao 10: entre os 100
+        self.assertEqual(grafo, {"grafo": "jul-set/2026", "total": 1000})
+        # clone sem o indice: nada, e a lista esconde o seletor
+        self.assertEqual(self._repositorio(None), ({}, {}))
+
+    def test_vai_aos_dois_json(self):
+        from garimpo.adaptadores.registrobr import Rodada
+        from garimpo.casos import todos
+        com = {"carro": 2, "zzqx": 1}
+        c = Candidato(dominio="carro.net.br", nota=80, situacao=Situacao.LIBERACAO_LIVRE)
+        dados = instantaneo.exportar([c], instantaneo.Metadados(gerado_em="x"), com=com,
+                                     grafo_com={"grafo": "jul-set/2026", "total": 9})
+        self.assertEqual(dados["itens"][0][instantaneo.I_COM], 2)
+        self.assertEqual(dados["grafo_com"], {"grafo": "jul-set/2026", "total": 9})
+        self.assertEqual(instantaneo.exportar([c], instantaneo.Metadados(gerado_em="x"))
+                         ["itens"][0][instantaneo.I_COM], 0)
+        rodada = Rodada(liberacao=["carro.com.br", "zzqx.net.br", "lojaonline.com.br"],
+                        elegiveis=set(), em_leilao=set(), inicio=None, fim=None)
+        itens = {i[0]: i for i in todos.montar(rodada, (set(), set()), com=com,
+                                               sinais={"zzqx.net.br": "Apostas"})["itens"]}
+        self.assertEqual(itens["carro"][6:], [0, 0, 2])     # sem links nem sinal: zeros antes
+        self.assertEqual(itens["zzqx"][6:], [0, "Apostas", 1])
+        self.assertEqual(len(itens["lojaonline"]), 6)       # sem nada, sem cauda
+
+    def test_seletor_agora_bate_com_os_estados_e_fica_fora_do_endereco(self):
+        """
+        As opcoes do <select id="com-agora"> sao as chaves de AGORA_COM, que
+        sao estados do pontocom.js. E elas nunca vao ao endereco: o link
+        abriria com a conferencia desligada e a lista vazia (?com= so le faixa).
+        """
+        html = open(os.path.join(self.RAIZ, "site_modelo", "conteudo", "ferramenta.html"),
+                    encoding="utf-8").read()
+        seletor = re.search(r'<select id="com-agora"[^>]*>(.*?)</select>', html, re.S).group(1)
+        valores = re.findall(r'value="([^"]*)"', seletor)
+        L = _lista_js("""return Object.fromEntries(['AGORA_COM', 'AGORA_ESTADOS', 'EXPLICA_AGORA', 'EXPLICA_COM',
+                                                     'FAIXAS_COM'].map((n) => [n, Object.keys(L[n])]).concat(
+                             [['estados', L.AGORA_ESTADOS]]));""")
+        chaves = L["AGORA_COM"]
+        self.assertEqual(valores, ["", "conferir"] + chaves)
+        # cada opcao aceita estados do pontocom.js; "disponivel" junta os que
+        # dao para ter o .com (no lugar de multipla escolha)
+        pontocom = open(os.path.join(self.RAIZ, "web", "pontocom.js"), encoding="utf-8").read()
+        self.assertEqual(L["AGORA_ESTADOS"], chaves)
+        for estado in {e for lista in L["estados"].values() for e in lista}:
+            self.assertIn(f"'{estado}'", pontocom)
+        self.assertEqual(L["estados"]["disponivel"], ["livre", "caindo", "a_venda"])
+        # contratos do texto do seletores.js (o acervo o importa sozinho) e da ligacao no app.js:
+        # o painel abre do topo ("nao conferir" nao some), sem centrar a escolhida
+        seletores = _fonte_do_modulo("seletores")
+        app = _fonte_do_modulo("app")
+        self.assertIn("lista.scrollTop = 0;", seletores)
+        self.assertNotIn("block: celular() ? 'center'", seletores)
+        # nenhum seletor fica aberto ao escolher: o botao fixo "Ver N nomes"
+        # do painel do .com pesava a tela (04/10/2026)
+        self.assertNotIn("fica: true", app)
+        self.assertIn("tornarSeletor($('#com-agora'), { aoEscolher: escolherComAgora, valendo: () => estado.comAgora });", app)
+        self.assertIn("tornarSeletor($('#com'), { aoEscolher: escolherComWeb, valendo: true });", app)
+        self.assertIn("if (fica) b.repintar();\n    else fechar();", seletores)
+        self.assertIn("pronto?.addEventListener('click', fechar);", seletores)
+        endereco = open(os.path.join(self.RAIZ, "site_modelo", "lista", "endereco.js"),
+                        encoding="utf-8").read()
+        self.assertNotIn("comAgora", endereco)
+        self.assertIn("com in FAIXAS_COM", endereco)
+        self.assertIn("data-pontocom-mais", html)
+        # cada opcao dos dois seletores tem a sua frase ("o que e muito citado?")
+        self.assertEqual(L["EXPLICA_AGORA"], chaves)
+        self.assertEqual(L["EXPLICA_COM"], L["FAIXAS_COM"])
+        self.assertIn('id="explica-com"', html)
+        # .conferir poe display e venceria o [hidden]: "conferir mais 0" na tela
+        css = open(os.path.join(self.RAIZ, "web", "style.css"), encoding="utf-8").read()
+        self.assertIn(".pontocom-mais[hidden] { display: none; }", css)
+
+    def test_seletor_da_lista_bate_com_as_faixas(self):
+        """As opcoes do <select id="com"> (os links do .com) sao "todos" e as
+        chaves de FAIXAS_COM, nessa ordem; a linha leva CM."""
+        html = open(os.path.join(self.RAIZ, "site_modelo", "conteudo", "ferramenta.html"),
+                    encoding="utf-8").read()
+        seletor = re.search(r'<select id="com"[^>]*>(.*?)</select>', html, re.S).group(1)
+        valores = re.findall(r'value="([^"]*)"', seletor)
+        r = _lista_js("""
+            window.PontoCom = { ligado: () => false, botao: (d, f) => `<pc ${d} ${f}>` };
+            const it = ['x.com.br', L.iSemComp, 0, 50, 0, [], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            it[L.CM] = 2;
+            montar([it]);
+            return { faixas: Object.keys(L.FAIXAS_COM), CM: L.CM, RN: L.RN, linha: L.linha(it) };""")
+        self.assertEqual(valores, [""] + r["faixas"])
+        self.assertEqual(r["CM"], instantaneo.I_COM)
+        self.assertEqual(r["RN"], instantaneo.I_COM + 1)     # o rotulo da busca fica depois da ultima posicao do JSON
+        self.assertIn("<pc x.com.br 2>", r["linha"])
 
 
 class TestInicioEntreRodadas(unittest.TestCase):
@@ -5020,124 +8782,22 @@ class TestInicioEntreRodadas(unittest.TestCase):
         self.assertIn('id="lembrar-rodada"', html)
         # o script de tema continua sendo o primeiro <script> sem atributo (hash da CSP)
         self.assertIn("localStorage", re.search(r"<script>(.*?)</script>", html, re.S).group(1))
+        # nenhum arquivo de script segura a primeira pintura: classico com
+        # defer, o resto modulo (que ja e diferido); a ordem do documento e
+        # a de execucao, entao tema.js e os globais vem antes da lista
+        externos = re.findall(r"<script\b([^>]*)\bsrc=\"/([^\"]+)\"", html)
+        self.assertTrue(externos)
+        for atributos, arquivo in externos:
+            self.assertTrue("defer" in atributos or 'type="module"' in atributos, arquivo)
+        ordem = [a for _, a in externos]
+        self.assertEqual(ordem[0], "tema.js")
+        for global_ in ("rdap.js", "disputa.js", "desfecho.js", "pontocom.js", "agenda.js", "ficha.js"):
+            self.assertLess(ordem.index(global_), ordem.index("lista/app.js"), global_)
+        # o inline do <head> segue sincrono: e ele que evita o flash do tema
+        cabeca = html.split("<body>", 1)[0]
+        self.assertNotIn("defer", re.search(r"<script>(.*?)</script>", cabeca, re.S).group(0))
 
 
-class TestPaginasPorRamo(unittest.TestCase):
-    """/dominios/<ramo>/: texto pela fase, marca fora, pagina rala com noindex."""
-
-    STATUS = ["LIBERACAO_LIVRE", "LIBERACAO_DISPUTADA", "COMPETITIVO", "LIVRE",
-              "REGISTRADO", "AGUARDANDO_LIBERACAO", "INDISPONIVEL", "LIVRE_COM_TICKET"]
-
-    def dados(self, gerado, n_pet=12):
-        cats = [{"nome": "pet", "rotulo": "Pet"}, {"nome": "saude", "rotulo": "Saúde"}]
-        itens = []
-        for i in range(n_pet):
-            itens.append([f"pet{i:02d}.com.br", 0, 0, 60 - i, 0, [], 0, 0, 0, 0, 1, 0, 0])
-        itens.append(["petdisputa.com.br", 1, 3, 90, 0, [], 0, 0, 0, 0, 1, 0, 0])
-        itens.append(["petmarca.com.br", 0, 0, 99, 0, [], 2, 0, 0, 0, 1, 0, 0])       # marca: fora
-        itens.append(["petdono.com.br", 4, 0, 98, 0, [], 0, 0, 0, 0, 1, 0, 0])        # registrado: fora
-        itens.append(["saude1.com.br", 0, 0, 70, 0, [], 0, 0, 0, 0, 2, 0, 0])
-        return {"gerado_em": gerado, "status": self.STATUS, "categorias": cats,
-                "motivos": [], "total_rodada": 1000, "itens": itens,
-                "rodada": {"inicio": "2026-09-09T15:00:00-03:00", "fim": "2026-09-16T15:00:00-03:00"}}
-
-    TODOS = {"extensoes": ["com.br"], "motivos": [],
-             "itens": [["pet", 0, 50, [], 0, 1], ["petx", 0, 50, [], 0, 1], ["saude", 0, 50, [], 0, 2]]}
-
-    def pagina(self, campos, slug):
-        return next(c for c in campos if c["slug"] == slug)
-
-    def test_nome_abre_a_ficha_em_dialogo(self):
-        """O link de cada nome abre a ficha num dialogo; o robo e o Ctrl+clique seguem o link."""
-        from garimpo.web import paginas, ramos
-        dados = self.dados("2026-09-14T12:00:00+00:00")
-        pet = self.pagina(ramos.paginas(dados, self.TODOS), "dominios/pet")
-        self.assertEqual(pet["scripts"], ("disputa.js", "agenda.js", "ficha.js"))
-        self.assertIn('<a rel="nofollow" href="/quando-volta/?d=pet00.com.br" data-ficha="pet00.com.br" '
-                      'aria-haspopup="dialog">pet00.com.br</a>', pet["corpo"])
-        # a ficha preve a volta pelas datas das rodadas: o build preenche o calendario
-        layout = open(os.path.join(os.path.dirname(__file__), "site_modelo", "layout.html"), encoding="utf-8").read()
-        pagina = paginas.Pagina(**pet)
-        html = paginas.render(pagina, layout, dados)
-        self.assertRegex(html, r'id="p-calendario">\{"gerado_em": [^<]*"aberturas": \["20')
-        self.assertIn('<script src="/ficha.js"></script>', html)
-        # o JSON do calendario nao vai para o espelho que agentes de IA leem
-        self.assertNotIn("aberturas", paginas.markdown_da_pagina(pagina, dados))
-
-    def test_rodada_aberta(self):
-        from garimpo.web import ramos
-        campos = ramos.paginas(self.dados("2026-09-14T12:00:00+00:00"), self.TODOS)
-        pet = self.pagina(campos, "dominios/pet")
-        self.assertTrue(pet["indexavel"])
-        self.assertIn("<strong>2</strong> domínios .br de pet, de 1.000 da lista", pet["corpo"])
-        self.assertIn("12 estavam sem candidato visível, 1 disputados", pet["corpo"])
-        self.assertIn("3 candidatos", pet["corpo"])
-        self.assertNotIn("petmarca", pet["corpo"])
-        self.assertNotIn("petdono", pet["corpo"])
-        self.assertIn('href="/?ramo=pet"', pet["corpo"])
-        self.assertLessEqual(len(pet["descricao"]), 160)
-        self.assertIn("setembro de 2026", pet["titulo_busca"])
-        # saude tem um nome so: fica de pe, sem indexar, e fora da lista de outros ramos
-        saude = self.pagina(campos, "dominios/saude")
-        self.assertFalse(saude["indexavel"])
-        self.assertNotIn("/dominios/saude/", pet["corpo"])
-
-    def test_rodada_fechada_fala_do_que_sobrou(self):
-        from garimpo.web import ramos
-        campos = ramos.paginas(self.dados("2026-09-18T12:00:00+00:00"), self.TODOS)
-        pet = self.pagina(campos, "dominios/pet")
-        self.assertIn("A rodada fechou", pet["corpo"])
-        self.assertIn("fechou sem candidato visível", pet["corpo"])
-        self.assertIn("travou: volta na rodada de 14/10", pet["corpo"])
-        self.assertIn("foi a leilão", ramos.situacao(["x.com.br", 2, 2, 1, 1, [], 0, 1, 0, 0, 0],
-                                                     self.dados("2026-09-18T12:00:00+00:00"),
-                                                     ramos.fase_de(self.dados("2026-09-18T12:00:00+00:00")))[1])
-
-    def test_recorte_com_links(self):
-        """
-        /dominios/com-links/ ("dominios expirados .br com backlinks"): so com
-        o indice de links, ordenada pelo numero de links, citados primeiro, e
-        com a mesma regra da etiqueta (um link so nao entra).
-        """
-        from garimpo.web import ramos
-        d = self.dados("2026-09-18T12:00:00+00:00")
-        # sem o indice: a pagina nao existe
-        self.assertNotIn("dominios/com-links", [c["slug"] for c in ramos.paginas(d, self.TODOS)])
-        d["grafo_links"] = "jul-set/2026"
-        links = {"pet00.com.br": [3, 0], "pet01.com.br": [40, 0], "pet02.com.br": [5, 2],
-                 "pet03.com.br": [1, 0], "saude1.com.br": [1, 1]}
-        for it in d["itens"]:
-            it.append(links.get(it[0], 0))
-        todos = dict(self.TODOS, itens=self.TODOS["itens"] + [["x", 0, 50, [], 0, 0, [9, 1]]])
-        pag = self.pagina(ramos.paginas(d, todos), "dominios/com-links")
-        self.assertEqual(pag["titulo_busca"], "Domínios expirados .br com backlinks: a lista de setembro de 2026")
-        self.assertIn("<strong>1</strong> domínios .br com links de outros sites", pag["corpo"])
-        self.assertIn("jul-set/2026", pag["corpo"])
-        self.assertIn("5 · 2 muito citados", pag["corpo"])
-        # citado primeiro (pet02), depois pelo numero (pet01 40, pet00 3); um link so fora
-        ordem = [n for n in ("pet02", "pet01", "pet00", "saude1", "pet03") if n in pag["corpo"]]
-        self.assertEqual(ordem, ["pet02", "pet01", "pet00", "saude1"])
-        self.assertLess(pag["corpo"].index("pet02"), pag["corpo"].index("pet01"))
-        self.assertLess(pag["corpo"].index("pet01"), pag["corpo"].index("pet00"))
-        self.assertNotIn("pet03.com.br", pag["corpo"])
-        self.assertIn('href="/?ordem=links"', pag["corpo"])
-        self.assertNotIn("O ramo é adivinhado", pag["corpo"])
-
-    def test_sitemap_e_llms_pulam_pagina_rala(self):
-        from garimpo.web import paginas, ramos
-        lista = [paginas.Pagina(**c) for c in ramos.paginas(self.dados("2026-09-14T12:00:00+00:00"), self.TODOS)]
-        mapa = paginas.sitemap(lista, "https://ex.br")
-        self.assertIn("https://ex.br/dominios/pet/", mapa)
-        self.assertNotIn("https://ex.br/dominios/saude/", mapa)
-        self.assertNotIn("dominios/saude", paginas.llms_txt(lista, "https://ex.br"))
-        layout = open(os.path.join(os.path.dirname(__file__), "site_modelo", "layout.html"), encoding="utf-8").read()
-        rala = next(p for p in lista if p.slug == "dominios/saude")
-        self.assertIn('content="noindex, follow"', paginas.render(rala, layout, {}))
-        pet = next(p for p in lista if p.slug == "dominios/pet")
-        html = paginas.render(pet, layout, self.dados("2026-09-14T12:00:00+00:00"))
-        self.assertNotIn("noindex", html)
-        self.assertIn('"ItemList"', html)
-        self.assertIn('<a class="aba" href="/" aria-current="page">', html)
 
 
 class TestPagina404(unittest.TestCase):
@@ -5160,7 +8820,7 @@ class TestPagina404(unittest.TestCase):
         self.assertIn('href="/perguntas/"', html)
         self.assertIn('href="/sobre/"', html)
         self.assertIn('id="ficha-404-nome"', html)
-        self.assertIn('<script src="/erro404.js"></script>', html)
+        self.assertIn('<script defer src="/erro404.js"></script>', html)
         # sem method/action: a CSP tem form-action 'none' (cabecalhos HTTP do site),
         # um <form> de verdade nunca submeteria; erro404.js e que navega
         self.assertNotIn("action=", html)
@@ -5260,7 +8920,8 @@ class TestEnsaioDasFases(unittest.TestCase):
     primeira so vem com a varredura seguinte a abertura.
     """
 
-    STATUS = TestPaginasPorRamo.STATUS
+    STATUS = ["LIBERACAO_LIVRE", "LIBERACAO_DISPUTADA", "COMPETITIVO", "LIVRE",
+              "REGISTRADO", "AGUARDANDO_LIBERACAO", "INDISPONIVEL", "LIVRE_COM_TICKET"]
     RODADA = {"inicio": "2026-10-14T15:00:00-03:00", "fim": "2026-10-21T15:00:00-03:00"}
     # instante, fase no build, fase no app.js, proxima rodada, com leitura?
     INSTANTES = [
@@ -5292,72 +8953,16 @@ class TestEnsaioDasFases(unittest.TestCase):
                 "motivos": [], "total_rodada": 1000, "total_elegiveis": 0,
                 "nao_verificados": 1000 - len(itens), "itens": itens, "rodada": dict(self.RODADA)}
 
-    def test_build_nos_cinco_instantes(self):
-        from garimpo.web import paginas, ramos
-        modelo = os.path.join(os.path.dirname(__file__), "site_modelo")
-        layout = open(os.path.join(modelo, "layout.html"), encoding="utf-8").read()
-        inicio = next(p for p in paginas.carregar(modelo) if p.slug == "")
-        for agora, fase, _, proxima, com_leitura in self.INSTANTES:
-            with self.subTest(agora=agora):
-                d = self.dados(agora, com_leitura)
-                self.assertEqual(paginas.fase_da_rodada(d), fase)
-                self.assertIn(f">{proxima}<", paginas.preencher_numeros(
-                    '<span id="p-proxima-rodada">-</span>', d))
-                html = paginas.render(inicio, layout, d)
-                linha = re.search(r'id="fase-inicio">(.*?)</p>', html, re.S).group(1)
-                passos = paginas.passos_da_pagina(d)
-                pet = next(c for c in ramos.paginas(d, self.TODOS) if c["slug"] == "dominios/pet")
-                self.assertNotIn("Conferimos 0", pet["corpo"])
-                self.assertNotIn("petmarca", pet["corpo"])
-                self.assertTrue(pet["indexavel"])
-                if fase == "lista":
-                    self.assertEqual(linha, self.FRASE_INICIO)
-                    self.assertIn("Candidate-se de 14/10, 15h, a 21/10, 15h", passos)
-                    self.assertIn('href="/dominios/"', passos)   # link nos passos
-                    self.assertIn(self.FRASE_RAMOS, pet["corpo"])
-                    self.assertIn("a conferência de quem já pediu cada nome começa com a rodada, "
-                                  "em 14/10, às 15h", pet["corpo"])
-                    self.assertIn("a conferir a partir de 14/10", pet["corpo"])
-                    # 15 na lista (a marca conta), 14 listados
-                    self.assertIn("<strong>15</strong> domínios .br de pet", pet["corpo"])
-                    self.assertIn("Ver os 14 na lista", pet["corpo"])
-                    self.assertIn("a conferência de quem já pediu cada nome começa com a rodada, "
-                                  "em 14/10, às 15h", html)
-                    for errado in ("Rodada aberta", "Candidaturas ainda valem", "andidate-se agora",
-                                   "até o fim da rodada", "Candidatar-se é de graça até",
-                                   "estavam sem candidato visível", "Situação na última leitura"):
-                        self.assertNotIn(errado, html + pet["corpo"])
-                elif fase == "aberta":
-                    self.assertIn("Rodada atual: de", linha)
-                    self.assertEqual(passos, "")
-                    # os passos ficam os do modelo (ferramenta.html), que ja
-                    # linka /dominios/ no primeiro, sem precisar
-                    # de passos_da_pagina tambem preencher a aberta
-                    passos_html = re.search(r'<ol class="passos"[^>]*>(.*?)</ol>', html, re.S).group(1)
-                    self.assertIn('href="/dominios/"', passos_html)
-                    # abriu e a primeira leitura ainda nao chegou: a lista, sem "0"
-                    self.assertIn("Candidatar-se é de graça até 21/10/2026", pet["corpo"])
-                    self.assertIn("a conferência de quem já pediu cada nome começou com a rodada, "
-                                  "em 14/10, às 15h, e a primeira leitura chega nas próximas "
-                                  "horas.</p>", pet["corpo"])
-                    self.assertNotIn(self.FRASE_RAMOS, pet["corpo"])
-                    # sem nenhum nome conferido: nem "sem concorrente a vista" no
-                    # inicio, nem "leitura ate" no indice dos ramos
-                    sub = re.search(r'id="p-subtitulo">(.*?)</p>', html, re.S).group(1)
-                    self.assertNotIn("sem concorrente à vista", sub)
-                    self.assertIn("começou com a rodada, em 14/10, às 15h; a primeira leitura "
-                                  "chega nas próximas horas", sub)
-                    indice = next(c for c in ramos.paginas(d, self.TODOS) if c["slug"] == "dominios")
-                    self.assertNotIn("leitura até", indice["corpo"])
-                    self.assertIn("a primeira leitura chega nas próximas horas", indice["corpo"])
-                else:
-                    self.assertIn("Candidate-se de 11/11 a 18/11", passos)
-                    self.assertIn('href="/dominios/"', passos)   # link nos passos
-                    self.assertIn("A rodada fechou", pet["corpo"])
-                    self.assertNotIn(self.FRASE_RAMOS, pet["corpo"])
 
     def _app_js(self):
         return _fonte_da_lista()
+
+    def _fases(self, instantes, tz=None):
+        """L.faseDaRodada (lista/fase.js) da linha do tempo da RODADA em cada instante, pela interface."""
+        linha = _linha_do_tempo.linha_do_tempo(self.RODADA["inicio"], self.RODADA["fim"],
+                                               gerado=instantes[0], tem_leituras=False)
+        return _lista_js("return entrada.e.instantes.map((a) => L.faseDaRodada(entrada.e.linha, Date.parse(a)));",
+                         {"linha": linha, "instantes": instantes}, tz=tz)
 
     def test_app_js_nos_cinco_instantes(self):
         """O mesmo ensaio no faseDaRodada, em dois fusos: a frase e sempre a de Brasilia."""
@@ -5366,24 +8971,278 @@ class TestEnsaioDasFases(unittest.TestCase):
         if not node:
             self.skipTest("sem node")
         js = self._app_js()
-        trechos = [re.search(r"const FUSO = .*?;", js).group(0),
-                   re.search(r"function horaCurta\(d\) \{.*?\n\}", js, re.S).group(0),
-                   re.search(r"const MESES_EXTENSO = \[.*?\];", js, re.S).group(0),
-                   re.search(r"const HORAS_DE_AVISO.*?\nfunction faseDaRodada.*?\n\}", js, re.S).group(0)]
         instantes = [a for a, *_ in self.INSTANTES]
-        roteiro = "\n".join(trechos) + (
-            f"\nfor (const a of {json.dumps(instantes)}) console.log(JSON.stringify("
-            f"faseDaRodada({json.dumps(self.RODADA['inicio'])}, {json.dumps(self.RODADA['fim'])}, new Date(a))));")
         for fuso in ("America/Sao_Paulo", "America/Manaus", "Europe/Lisbon"):
             with self.subTest(fuso=fuso):
-                saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True,
-                                       env={**os.environ, "TZ": fuso}).stdout.splitlines()
-                r = [json.loads(l) for l in saida]
+                r = self._fases(instantes, tz=fuso)
                 self.assertEqual([x["fase"] for x in r], [f for _, _, f, _, _ in self.INSTANTES])
                 self.assertEqual(r[0]["completo"], self.FRASE_INICIO)
                 self.assertEqual(r[1]["curto"], "abre em 14/10")
-                self.assertEqual((r[2]["dia"], r[2]["hora"]), ("21/10", "15:00"))
+                self.assertEqual((r[2]["dia"], r[2]["hora"]), ("21/10", "15h"))
                 self.assertIn("(horário de Brasília)", r[2]["completo"])
+
+    def test_quanto_falta_como_a_contagem(self):
+        """
+        "faltam N" arredonda para baixo, como o #relogio: com 6 dias e 18 h a
+        frase dizia "7 dias" ao lado de "6 dias 18 h", e "48 h" com 47h36.
+        """
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        js = self._app_js()
+        # 6d18h, 2d23h, 47h36, 23h30, 1h59, 40 min
+        instantes = ["2026-10-14T21:00:00-03:00", "2026-10-18T16:00:00-03:00", "2026-10-19T15:24:00-03:00",
+                     "2026-10-20T15:30:00-03:00", "2026-10-21T13:01:00-03:00", "2026-10-21T14:20:00-03:00"]
+        r = self._fases(instantes)
+        self.assertEqual([(x["fase"], x["falta"]) for x in r],
+                         [("aberta", "6 dias"), ("aberta", "2 dias"), ("fim", "47 h"), ("fim", "23 h"),
+                          ("fim", "1 h"), ("fim", "menos de uma hora")])
+        self.assertEqual(r[0]["completo"], "Rodada aberta, fecha em 6 dias, dia 21/10 às 15h "
+                                           "(horário de Brasília). Candidaturas ainda valem.")
+        self.assertEqual(r[2]["curto"], "fecha em 47 h")
+        # a frase do inicio (e, no modo busca, a do resumo, que a copia)
+        frase = re.search(r"aberta: `(.*?)`,", js).group(1)
+        self.assertIn("${dia} às ${hora}", frase)
+
+    def test_ultimas_horas_so_abaixo_de_24h(self):
+        """
+        "Ultimas horas: a rodada fecha em 47 h" soava errado: o rotulo so vale
+        abaixo de 24 h, quando a contagem entra na reta final (relogio.js).
+        """
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        js = self._app_js()
+        # 47h36, 24h30, 23h30, 40 min
+        instantes = ["2026-10-19T15:24:00-03:00", "2026-10-20T14:30:00-03:00",
+                     "2026-10-20T15:30:00-03:00", "2026-10-21T14:20:00-03:00"]
+        r = self._fases(instantes)
+        self.assertEqual([(x["fase"], x["rotulo"]) for x in r],
+                         [("fim", ""), ("fim", ""), ("fim", "Últimas horas"), ("fim", "Últimas horas")])
+        self.assertIn("reta-final', alvo - agora < 24 * 3600000", js)
+        frase = re.search(r"\n    fim: `(.*?)`,", js).group(1)
+        self.assertTrue(frase.startswith("${info.rotulo ? `${info.rotulo}: a` : 'A'} rodada fecha em ${falta}"))
+        self.assertNotIn("Últimas horas", frase)
+
+    def test_datas_da_contagem_vem_da_lista_oficial(self):
+        """
+        Com a lista da rodada em curso, a contagem fecha quando a lista
+        oficial diz (rodada.fim), nao pela regra, e a ressalva diz isso; a
+        regra (e "o Registro.br pode mudar por feriado") fica para a rodada
+        seguinte, depois do fechamento. Aqui o fim da lista cai um dia depois
+        do da regra, como se um feriado o tivesse movido.
+        """
+        from garimpo.web import paginas
+        movida = {"inicio": "2026-10-14T15:00:00-03:00", "fim": "2026-10-22T15:00:00-03:00"}
+        nota = '<p class="relogio-nota" id="p-relogio-nota"></p>'
+        for agora, fase in (("2026-10-12T11:00:00-03:00", "lista"), ("2026-10-15T10:00:00-03:00", "aberta"),
+                            ("2026-10-22T16:00:00-03:00", "fechada")):
+            with self.subTest(agora=agora):
+                d = dict(self.dados(agora, False), rodada=dict(movida))
+                self.assertEqual(paginas.fase_da_rodada(d), fase)
+                caixa = paginas.relogio_da_pagina(d)
+                texto = paginas.preencher_numeros(nota, d)
+                if fase == "fechada":
+                    # a seguinte, pela regra: 11/11 a 18/11
+                    self.assertIn('data-marco="fecha" data-alvo="2026-11-18T15:00:00-03:00"', caixa)
+                    self.assertIn("pela regra da segunda quarta-feira", texto)
+                else:
+                    self.assertIn('data-marco="fecha" data-alvo="2026-10-22T15:00:00-03:00"', caixa)
+                    self.assertIn("quinta-feira, 22/10/2026, às 15h", caixa)
+                    self.assertNotIn("21/10", caixa)
+                    self.assertIn("como estão na lista oficial da rodada", texto)
+                    self.assertNotIn("segunda quarta-feira", texto)
+
+    def test_build_de_antes_do_fechamento_visto_depois_dele(self):
+        """
+        Entre 21/10 15h e o primeiro build depois do fechamento (o cron leva
+        horas), a pagina seguia com os passos da rodada aberta ("Candidate-se
+        no Registro.br ate o fim da rodada") e a frase "Os livres e os que
+        travaram ja aparecem abaixo", que supoe leitura nova. O build da
+        rodada aberta deixa prontos os passos da fechada, iguais aos que o
+        build seguinte grava, e o fase.js os troca e muda a frase quando o
+        instantaneo e de antes do fechamento (ou dele) e o relogio ja passou.
+        """
+        import shutil
+        from garimpo.web import paginas
+        modelo = os.path.join(os.path.dirname(__file__), "site_modelo")
+        layout = open(os.path.join(modelo, "layout.html"), encoding="utf-8").read()
+        inicio = next(p for p in paginas.carregar(modelo) if p.slug == "")
+        molde = lambda html: re.search(r'<template id="p-passos-fechada"[^>]*>(.*?)</template>', html, re.S).group(1)
+        passos = lambda html: re.search(r'<ol class="passos"[^>]*id="p-passos">(.*?)</ol>', html, re.S).group(1)
+        depois = paginas.render(inicio, layout, self.dados("2026-10-21T16:00:00-03:00", True))
+        for gerado, pronto in (("2026-10-15T10:00:00-03:00", True), ("2026-10-21T14:00:00-03:00", True),
+                               ("2026-10-21T15:00:00-03:00", False), ("2026-10-21T16:00:00-03:00", False)):
+            with self.subTest(gerado=gerado):
+                html = paginas.render(inicio, layout, self.dados(gerado, True))
+                if pronto:
+                    # os mesmos passos que o build depois do fechamento grava
+                    self.assertEqual(molde(html), passos(depois))
+                    self.assertIn("Candidate-se de 11/11 a 18/11", molde(html))
+                    self.assertIn("até o fim da rodada", passos(html))
+                    # e a ressalva das datas deles, a da regra
+                    self.assertIn(f'<template id="p-passos-fechada" data-nota="{paginas.NOTA_DAS_DATAS}">', html)
+                else:
+                    self.assertEqual(molde(html), "")
+                    self.assertEqual(passos(html), passos(depois))
+        # o molde fica depois da lista: a dobra do celular depende do vizinho
+        self.assertRegex(open(os.path.join(modelo, "conteudo", "ferramenta.html"), encoding="utf-8").read(),
+                         re.compile(r'</ol>\s*<!--.*?-->\s*<template id="p-passos-fechada"></template>', re.S))
+        js = self._app_js()
+        corpo = re.search(r"\nfunction pintarFaseInicio\(info\) \{.*?\n\}", js, re.S).group(0)
+        self.assertIn("if (rodadaFechada()) trocarPassosDepoisDoFechamento();", corpo)
+        self.assertIn("nota.textContent = molde.dataset.nota;", js)
+        self.assertIn("Abaixo, a última leitura antes do fechamento; ", corpo)
+        self.assertIn("'o resultado leva algumas horas para aparecer aqui.'", corpo)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        funcao = re.search(r"function instantaneoDeAntesDoFim\(geradoEm, fim, agora\) \{.*?\n\}", js, re.S).group(0)
+        fim = self.RODADA["fim"]
+        casos = [("2026-10-21T14:00:00-03:00", "2026-10-21T15:05:00-03:00", True),
+                 ("2026-10-21T14:00:00-03:00", "2026-10-21T18:00:00-03:00", True),
+                 ("2026-10-21T15:00:00-03:00", "2026-10-21T15:05:00-03:00", True),
+                 ("2026-10-21T16:00:00-03:00", "2026-10-21T18:00:00-03:00", False),
+                 ("2026-10-21T14:00:00-03:00", "2026-10-21T14:30:00-03:00", False)]
+        roteiro = funcao + "".join(
+            f"\nconsole.log(instantaneoDeAntesDoFim({json.dumps(datetime.datetime.fromisoformat(g).astimezone(datetime.timezone.utc).isoformat())}, "
+            f"{json.dumps(fim)}, Date.parse({json.dumps(a)})));" for g, a, _ in casos)
+        saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(saida, ["true" if c else "false" for *_, c in casos])
+
+    def test_contagem_da_rodada_seguinte_fica_pronta(self):
+        """
+        Na mesma janela, a contagem sumia ao passar das 15h (nenhuma data pela
+        frente) e levava o lembrete, que o passo 2 da rodada fechada chama de
+        "botao acima". O build da rodada aberta deixa pronta, num <template>,
+        a contagem que o build seguinte grava; o relogio.js a poe no lugar
+        quando a ultima data passa, ao abrir a pagina ou com ela aberta.
+        """
+        from garimpo.web import paginas
+        modelo = os.path.join(os.path.dirname(__file__), "site_modelo")
+        layout = open(os.path.join(modelo, "layout.html"), encoding="utf-8").read()
+        inicio = next(p for p in paginas.carregar(modelo) if p.slug == "")
+        seguinte = paginas.relogio_da_pagina(self.dados("2026-10-21T16:00:00-03:00", True))
+        for gerado, pronto in (("2026-10-21T14:00:00-03:00", True), ("2026-10-21T15:00:00-03:00", False)):
+            with self.subTest(gerado=gerado):
+                html = paginas.render(inicio, layout, self.dados(gerado, True))
+                molde = re.search(r'<template id="p-relogio-fechada">(.*?)</template>', html, re.S)
+                # a contagem da pagina continua uma so, fora do molde
+                self.assertEqual(re.sub(r"<template.*?</template>", "", html, flags=re.S)
+                                 .count('<section class="relogio" id="relogio"'), 1)
+                if pronto:
+                    # igual a do build seguinte, menos o alvo inicial (o
+                    # relogio.js escolhe o primeiro que nao passou)
+                    tira = lambda t: re.sub(r'aria-pressed="\w+"', "", t)
+                    self.assertEqual(tira(molde.group(1)), tira(seguinte))
+                    self.assertIn('data-marco="abre" data-alvo="2026-11-11T15:00:00-03:00"', molde.group(1))
+                    self.assertIn('id="lembrar-rodada"', molde.group(1))
+                else:
+                    self.assertIsNone(molde)
+        js = self._app_js()
+        tique = re.search(r"\nfunction tiqueDoRelogio\(\) \{.*?\n\}", js, re.S).group(0)
+        self.assertIn("if (!seguinte && trocarPelaContagemSeguinte()) {\n      ligarMarcos();", tique)
+        self.assertLess(tique.index("trocarPelaContagemSeguinte()"), tique.index("pintarFase("))
+        inicia = re.search(r"\nfunction iniciarRelogio\(\) \{.*?\n\}", js, re.S).group(0)
+        self.assertIn("if (!inicial && trocarPelaContagemSeguinte()) inicial = marcoPadrao();", inicia)
+        self.assertEqual(inicia.count("ligarMarcos();"), 1)
+
+    def test_prazo_do_cabecalho_nasce_com_o_lugar_guardado(self):
+        """
+        O #prazo do cabecalho so aparece pelo fase.js; nas 48 h finais e
+        depois do fechamento o cabecalho quebrava em duas linhas quando ele
+        chegava (CLS 0,12 a 1366px). Quando o instantaneo ja esta numa fase
+        em que o fase.js o mostra, o build o tira de .escondido e marca
+        data-reserva, que guarda a largura da forma mais larga. A ultima hora
+        diz "fecha em minutos" no cabecalho, para caber nesse lugar.
+        """
+        import shutil
+        from garimpo.web import paginas
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        css = open(os.path.join(raiz, "site_modelo", "extra.css"), encoding="utf-8").read()
+        regra = re.search(r'\.prazo\[data-reserva\]::before \{(.*?)\}', css, re.S).group(1)
+        self.assertIn('content: "rodada encerrada";', regra)
+        for propriedade in ("display: block;", "height: 0;", "visibility: hidden;", "font-weight: 600;"):
+            self.assertIn(propriedade, regra)
+        js = self._app_js()
+        self.assertEqual(int(re.search(r"const HORAS_DE_AVISO = (\d+);", js).group(1)), paginas.HORAS_DE_AVISO)
+        cabecalho = paginas.CABECALHO_FERRAMENTA
+        for agora, marcado in (("2026-10-12T11:00:00-03:00", True),     # lista: "abre em 14/10"
+                               ("2026-10-15T10:00:00-03:00", False),    # aberta, 6 dias: sem prazo
+                               ("2026-10-19T15:30:00-03:00", True),     # 47h30: "fecha em 47 h"
+                               ("2026-10-21T16:00:00-03:00", True)):    # "rodada encerrada"
+            with self.subTest(agora=agora):
+                html = paginas.preencher_numeros(cabecalho, self.dados(agora, False))
+                if marcado:
+                    self.assertIn('<span id="prazo" class="prazo" data-reserva></span>', html)
+                else:
+                    self.assertEqual(html, cabecalho)
+        self.assertEqual(paginas.preencher_numeros(cabecalho, {"gerado_em": "2026-10-15T13:00:00+00:00"}),
+                         cabecalho)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        instantes = ["2026-10-12T11:00:00-03:00", "2026-10-19T15:30:00-03:00", "2026-10-21T14:20:00-03:00",
+                     "2026-10-21T16:00:00-03:00", "2026-10-25T16:00:00-03:00"]
+        r = self._fases(instantes)
+        # toda forma do cabecalho cabe em "rodada encerrada" (medido: "fecha em
+        # minutos" tem a mesma largura; "fecha em menos de uma hora", 65% a mais)
+        self.assertEqual([x["curto"] for x in r],
+                         ["abre em 14/10", "fecha em 47 h", "fecha em minutos", "rodada encerrada",
+                          "entre rodadas"])
+        self.assertEqual(r[2]["falta"], "menos de uma hora")    # a frase da fase segue por extenso
+
+    def test_prazo_a_vista_no_celular_com_a_rodada_aberta(self):
+        """
+        A 390px, com a rodada aberta, o prazo nao aparecia sem abrir "Datas e
+        como funciona": a contagem do celular esconde as datas e a linha da
+        fase morava na dobra. Aberta (e na reta final), ela fica fora; o build
+        a marca com a fase, para ela nao surgir depois e empurrar os numeros.
+        """
+        from garimpo.web import paginas
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        css = open(os.path.join(raiz, "site_modelo", "extra.css"), encoding="utf-8").read()
+        regra = re.search(r'\.apresentacao:has\(> \.dobra-passos\[data-pronta\]\[aria-expanded="false"\]\) '
+                          r'\.fase-linha([^{]*)\{ display: none; \}', css).group(1)
+        self.assertEqual(regra, ':not(:has(> .fase-inicio:is([data-fase="aberta"], [data-fase="fim"]))) ')
+        linha = '<p class="fase-inicio" id="fase-inicio">Rodada atual</p>'
+        marcada = '<p class="fase-inicio" id="fase-inicio" data-fase="aberta">Rodada atual</p>'
+        for agora, fase, _, _, com_leitura in self.INSTANTES:
+            with self.subTest(agora=agora):
+                html = paginas.preencher_numeros(linha, self.dados(agora, com_leitura))
+                if fase == "aberta":
+                    self.assertEqual(html, marcada)
+                else:
+                    self.assertNotIn("data-fase", html)
+
+    def test_lista_so_saiu_depois_das_10h(self):
+        """
+        O dia da lista comeca sem lista: ela e gerada as 10h (L7). O marco do
+        relogio (build) e a frase da pagina (fase.js) viram na mesma hora.
+        """
+        import shutil
+        from garimpo.dominio import calendario
+        from garimpo.web import paginas
+        abre = calendario.abertura(2026, 10)
+        marco = calendario.hora_da_lista(abre).isoformat()
+        self.assertEqual(marco, "2026-10-12T10:00:00-03:00")
+        fechada = {"gerado_em": "2026-10-12T03:13:02+00:00",
+                   "rodada": {"inicio": "2026-09-09T15:00:00-03:00", "fim": "2026-09-16T15:00:00-03:00"}}
+        self.assertIn(f'data-marco="lista" data-alvo="{marco}"', paginas.relogio_da_pagina(fechada))
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        funcao = re.search(r"function listaDaRodada\(abre\) \{.*?\n\}", self._app_js(), re.S).group(0)
+        cal = json.dumps({"dias_lista_antes": calendario.DIAS_LISTA_ANTES, "hora_lista": calendario.HORA_LISTA})
+        roteiro = (f"const lerCalendario = () => ({cal});\n{funcao}\n"
+                   f"console.log(listaDaRodada(new Date({json.dumps(abre.isoformat())})).toISOString());")
+        for fuso in ("America/Sao_Paulo", "America/Manaus", "Asia/Tokyo"):
+            with self.subTest(fuso=fuso):
+                saida = subprocess.run([node, "-e", roteiro], capture_output=True, text=True, check=True,
+                                       env={**os.environ, "TZ": fuso}).stdout.strip()
+                self.assertEqual(saida, "2026-10-12T13:00:00.000Z")
 
     def test_app_js_so_aceita_agora_na_previa_e_para_o_relogio(self):
         js = self._app_js()
@@ -5538,11 +9397,13 @@ class TestLinksDoDominio(unittest.TestCase):
             self.skipTest("sem node")
         js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"),
                   encoding="utf-8").read()
-        pedacos = [re.search(r"  const esc = .*?\[c\]\)\);", js, re.S).group(0),
+        pedacos = [re.search(r"  const tr = .*?;\n", js).group(0),
+                   re.search(r"  const esc = .*?\[c\]\)\);", js, re.S).group(0),
                    re.search(r"  const LINKS = .*?;", js).group(0),
                    re.search(r"  const TOPO_PCT = .*?;", js).group(0),
                    re.search(r"  const MUITOS = .*?;", js).group(0)]
-        for nome_fn in ("fnv1a32", "faixaDaWeb", "doDoBr", "linksDoNome"):
+        pedacos.append("  const FATIAS = " + re.search(r"  const FATIAS = (\d+);", js).group(1) + ";")
+        for nome_fn in ("fnv1a32", "fatiaDe", "faixaDaWeb", "doDoBr", "linksDoNome"):
             pedacos.append(re.search(r"  (async )?function " + nome_fn + r"\(.*?\n  \}", js, re.S).group(0))
         roteiro = "\n".join(pedacos) + f"""
 const bloco = {{ innerHTML: '', querySelector: () => null }};
@@ -5749,35 +9610,10 @@ class TestLinksNaNotaENaLista(unittest.TestCase):
             shutil.rmtree(pasta)
 
     def _etiqueta(self, lk):
-        import shutil
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("sem node")
-        js = _fonte_da_lista()
-        pedacos = [re.search(r"^const LK = .*?;", js, re.M).group(0), "const D = 0;"]
-        for nome in ("esc", "num", "linksDe", "etiquetaLinks"):
-            pedacos.append(re.search(r"^function " + nome + r"\(.*?\n\}", js, re.S | re.M).group(0))
-        roteiro = "\n".join(pedacos) + f"\nprocess.stdout.write(etiquetaLinks({json.dumps(['x.com.br'] + [0] * 12 + [lk])}));"
-        return subprocess.run([node, "-e", roteiro], capture_output=True, text=True,
-                              check=True).stdout
+        return _js("const it = ['x.com.br']; it[L.LK] = entrada; return L.etiquetaLinks(it);", lk)
 
     def _links_js(self, chamada):
-        import shutil
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("sem node")
-        js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "lista", "links.js"),
-                  encoding="utf-8").read()
-        util = _fonte_da_lista()
-        pedacos = [re.search(r"^function " + n + r"\(.*?\n\}", util, re.S | re.M).group(0)
-                   for n in ("esc", "num")]
-        pedacos += [re.search(r"^const " + n + r" = \{.*?\n\};", js, re.S | re.M).group(0)
-                    for n in ("MARCAS", "EXPLICA")]
-        pedacos += [re.search(r"^const " + n + r" = .*?;$", js, re.M).group(0) for n in ("MUITOS", "SPAM")]
-        pedacos += [re.search(r"^function " + n + r"\(.*?\n\}", js, re.S | re.M).group(0)
-                    for n in ("fnv1a32", "fatiaDe", "grupos")]
-        return subprocess.run([node, "-e", "\n".join(pedacos) + f"\nprocess.stdout.write({chamada});"],
-                              capture_output=True, text=True, check=True).stdout
+        return _js(f"return L.{chamada};")
 
     def test_lista_de_quem_aponta_acha_a_fatia_e_agrupa(self):
         from garimpo.dominio import passagens
@@ -5916,18 +9752,18 @@ class TestPassadoDoDominio(unittest.TestCase):
         self.assertEqual(len(itens["b"]), 6)
 
     def test_aviso_de_sinal_na_lista(self):
-        import shutil
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("sem node")
-        js = _fonte_da_lista()
-        pedacos = [re.search(r"^const SN = .*?;", js, re.M).group(0),
-                   re.search(r"^function esc\(.*?\n\}", js, re.S | re.M).group(0),
-                   re.search(r"^function avisoDeSinal\(.*?\n\}", js, re.S | re.M).group(0)]
-        def rodar(sinal):
-            it = ["x.com.br"] + [0] * 13 + [sinal]
-            return subprocess.run([node, "-e", "\n".join(pedacos) + f"\nprocess.stdout.write(avisoDeSinal({json.dumps(it)}));"],
-                                  capture_output=True, text=True, check=True).stdout
+        # o aviso sai na linha (avisoDeSinal nao e exportado: a interface e L.linha)
+        sinais = ["Apostas", "<b>x</b>", 0]
+        avisos = dict(zip(map(str, sinais), _lista_js("""
+            montar([]);
+            return entrada.e.map((sinal) => {
+              const it = ['x.com.br', L.iSemComp, 0, 50, 0, [], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+              it[L.SN] = sinal;
+              const html = L.linha(it);
+              const m = /<span class="aviso-marca aviso-sinal"[^>]*>.*?<\\/span><\\/span>/s.exec(html);
+              return m ? m[0] : '';
+            });""", sinais)))
+        rodar = lambda sinal: avisos[str(sinal)]
         self.assertIn("classificado como apostas", rodar("Apostas"))
         self.assertIn("aviso-sinal", rodar("Apostas"))
         self.assertNotIn("<b>", rodar("<b>x</b>"))
@@ -5940,11 +9776,13 @@ class TestPassadoDoDominio(unittest.TestCase):
             self.skipTest("sem node")
         js = open(os.path.join(os.path.dirname(__file__), "site_modelo", "ficha.js"),
                   encoding="utf-8").read()
-        pedacos = [re.search(r"  const esc = .*?\[c\]\)\);", js, re.S).group(0),
+        pedacos = [re.search(r"  const tr = .*?;\n", js).group(0),
+                   re.search(r"  const esc = .*?\[c\]\)\);", js, re.S).group(0),
                    re.search(r"  const MESES = .*?\];", js, re.S).group(0)]
         for c in ("TRAFEGO", "CITACOES", "CATEGORIAS"):
             pedacos.append(re.search(r"  const " + c + r" = .*?;", js).group(0))
-        for nome_fn in ("fnv1a32", "mesAno", "linhaDoIndice", "pintarSecao", "faixaDoCrux", funcao):
+        pedacos.append("  const FATIAS = " + re.search(r"  const FATIAS = (\d+);", js).group(1) + ";")
+        for nome_fn in ("fnv1a32", "fatiaDe", "mesAno", "linhaDoIndice", "pintarSecao", "faixaDoCrux", funcao):
             pedacos.append(re.search(r"  (async )?function " + nome_fn + r"\(.*?\n  \}", js, re.S).group(0))
         roteiro = "\n".join(pedacos) + f"""
 const bloco = {{ innerHTML: '' }};
@@ -6079,3 +9917,1055 @@ class TestContrasteNoEscuro(unittest.TestCase):
             self.assertIsNotNone(tamanho, nome)
             valor = float(tamanho.group(1)) if tamanho.group(1) else tokens[tamanho.group(2)]
             self.assertGreaterEqual(valor, 0.8125, nome)
+
+    def test_letra_maior_no_computador(self):
+        # 05/10/2026: num notebook a letra de 16px parecia pequena. No
+        # computador a base sobe para 18px, em porcentagem (respeita o
+        # tamanho escolhido no navegador), e o celular fica
+        self.assertIn("@media (min-width: 64rem) { html { font-size: 112.5%; } }", self.extra_css)
+        self.assertNotRegex(self.extra_css + self.style_css, r"html\s*\{[^}]*font-size:\s*[\d.]+px")
+        # as abas na letra de hoje ate ~2000px (onze abas, 24/11/2026): senao o status
+        # do topo cai numa segunda linha vazia
+        faixa = re.search(r"@media \(min-width: 64rem\) and \(max-width: 124\.999rem\) \{(.*?)\n\}",
+                          self.extra_css, re.S).group(1)
+        self.assertIn(".aba { font-size: 0.8rem;", faixa)
+
+    def test_tabela_sem_vazio_no_meio(self):
+        # no computador a sobra vai ao nome; situacao, contagem e nota tem
+        # largura fixa a direita. Pagina sem contagem tira a coluna, e a
+        # linha dos avisos ocupa so as colunas que ficam
+        self.assertNotIn("#tabela th:nth-child(2) { width:", self.extra_css)
+        self.assertIn("#tabela th:nth-child(3) { width: 19rem; }", self.extra_css)
+        self.assertIn("#tabela.sem-contagem th:nth-child(4), #tabela.sem-contagem td.col-competindo { display: none; }",
+                      self.extra_css)
+        with open(os.path.join(self.raiz, "site_modelo", "lista", "tabela.js"), encoding="utf-8") as f:
+            tabela = f.read()
+        self.assertIn("const semContagem = !itens.some(temContagem);", tabela)
+        self.assertIn("children.length - (semContagem ? 1 : 0)", tabela)
+        self.assertIn("window.Avisos.linhaDaLista(colunas)", tabela)
+
+    def test_piso_de_treze_px_nos_graficos(self):
+        # o texto do SVG mede em unidades do viewBox: na tela vira
+        # FONTE * largura_desenhada / LARGURA. A menor largura desenhada e o
+        # min-width do .g-quadro svg, entao FONTE * min-width / LARGURA >= 13
+        from datetime import date
+        from garimpo.web import graficos as g
+        self.assertGreaterEqual(g.FONTE, 13)
+        regra = re.search(r"\.g-quadro svg\s*\{([^}]*)\}", self.extra_css)
+        self.assertIsNotNone(regra)
+        min_rem = re.search(r"min-width:\s*([\d.]+)rem", regra.group(1))
+        self.assertIsNotNone(min_rem, "o .g-quadro svg precisa de min-width em rem")
+        self.assertGreaterEqual(g.FONTE * float(min_rem.group(1)) * 16 / g.LARGURA, 13)
+        # nenhum texto do desenho pode pedir tamanho proprio menor que 13
+        series = {"a": [(date(2018, 1, 1), 1), (date(2026, 9, 1), 5)],
+                  "b": [(date(2018, 1, 1), 3), (date(2026, 9, 1), 2)]}
+        saidas = [
+            g.pequenos_multiplos(series, "t"),
+            g.colunas([("x", 1, "g-s1", "d"), ("y", 2, "g-s0", "d")], "t", valor_no_topo={"y"}),
+            g.colunas_no_tempo([(date(2018, 1, 1), 1, "g-s1", "d"), (date(2019, 3, 1), 4, "g-s1", "d")],
+                               "t", anotacoes={date(2019, 3, 1): "pico"}),
+        ]
+        fonte = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "garimpo", "web", "graficos.py"), encoding="utf-8").read()
+        for texto in saidas + [fonte]:
+            for n in re.findall(r'font-size="([\d.]+)"', texto):
+                self.assertGreaterEqual(float(n), 13)
+
+
+class TestPreviaNaLista(unittest.TestCase):
+    """O campo `previa` (garimpo/casos/previa.py) e o cartao da lista."""
+
+    ARQUIVO = {"alvo": "2026-10", "publicado_em": "2026-10-02",
+               "candidatos": ["a.com.br", "b.com.br", "c.com.br", "d.com.br"],
+               "consultas": {"b.com.br": {"status": 5}, "a.com.br": {"status": 5},
+                             "c.com.br": {"status": 2}, "d.com.br": {}}}
+
+    def _pasta(self, conteudo, nome="2026-10.json"):
+        pasta = tempfile.mkdtemp()
+        with open(os.path.join(pasta, nome), "w", encoding="utf-8") as f:
+            f.write(conteudo if isinstance(conteudo, str) else json.dumps(conteudo))
+        return pasta
+
+    def test_mes_seguinte(self):
+        from garimpo.casos import previa
+        self.assertEqual(previa.mes_seguinte("2026-09-09T15:00:00-03:00"), "2026-10")
+        self.assertEqual(previa.mes_seguinte("2026-12-09T15:00:00-03:00"), "2027-01")
+        self.assertIsNone(previa.mes_seguinte(None))
+        self.assertIsNone(previa.mes_seguinte("lixo"))
+
+    def test_so_status_5_entra_em_ordem(self):
+        from garimpo.casos import previa
+        campo = previa.ler(self._pasta(self.ARQUIVO), "2026-09-09T15:00:00-03:00")
+        self.assertEqual(campo, {"alvo": "2026-10", "publicado_em": "2026-10-02",
+                                 "nomes": ["a.com.br", "b.com.br"]})
+
+    def test_sem_previa_do_mes_seguinte_e_none(self):
+        """A previa de um mes nao vale para o instantaneo da rodada desse mes."""
+        from garimpo.casos import previa
+        pasta = self._pasta(self.ARQUIVO)
+        self.assertIsNone(previa.ler(pasta, "2026-10-14T15:00:00-03:00"))
+        self.assertIsNone(previa.ler(pasta, None))
+
+    def test_arquivo_quebrado_nao_derruba(self):
+        from garimpo.casos import previa
+        inicio = "2026-09-09T15:00:00-03:00"
+        self.assertIsNone(previa.ler(self._pasta("{quebrado"), inicio))
+        vazio = dict(self.ARQUIVO, consultas={"c.com.br": {"status": 2}})
+        self.assertIsNone(previa.ler(self._pasta(vazio), inicio))
+        trocado = dict(self.ARQUIVO, alvo="2026-11")
+        self.assertIsNone(previa.ler(self._pasta(trocado), inicio))
+
+    def test_mesmo_campo_nos_dois_json(self):
+        from garimpo.adaptadores.registrobr import Rodada
+        from garimpo.casos import instantaneo, previa, todos
+        campo = previa.campo(self.ARQUIVO)
+        meta = instantaneo.Metadados(gerado_em="x")
+        rodada = Rodada(["a.com.br"], set(), set())
+        self.assertEqual(instantaneo.exportar([], meta, previa=campo)["previa"], campo)
+        self.assertEqual(todos.montar(rodada, (set(), set()), previa=campo)["previa"], campo)
+        # sem previa o campo existe e e null nos dois
+        self.assertIsNone(instantaneo.exportar([], meta)["previa"])
+        self.assertIsNone(todos.montar(rodada, (set(), set()))["previa"])
+
+    def test_cartao_e_filtro_existem_juntos(self):
+        """O cartao nasce escondido e o filtro dele existe no modulo da lista."""
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(raiz, "site_modelo", "conteudo", "ferramenta.html"),
+                  encoding="utf-8") as f:
+            html = f.read()
+        cartao = re.search(r'<button class="([^"]*)"[^>]*data-filtro="previa"', html)
+        self.assertIsNotNone(cartao)
+        self.assertIn("escondido", cartao.group(1).split())
+        self.assertIn('id="n-previa"', html)
+        with open(os.path.join(raiz, "site_modelo", "lista", "cartoes.js"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"\n  previa: \(it\) => estado\.previa\.has\(it\[D\]\)")
+        with open(os.path.join(raiz, "site_modelo", "lista", "app.js"), encoding="utf-8") as f:
+            self.assertIn("estado.dados.previa", f.read())
+
+    def _rodar_lista(self, funcoes, roteiro):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("sem node")
+        js = _fonte_da_lista()
+        trechos = "".join(re.search(r"function %s\(.*?\n\}" % f, js, re.S).group(0) + "\n"
+                          for f in funcoes)
+        saida = subprocess.run([node, "-e", trechos + roteiro], capture_output=True,
+                               text=True, check=True).stdout
+        return json.loads(saida)
+
+    def test_lista_grande_nao_e_espalhada_em_argumentos(self):
+        """push(...lista) com a rodada inteira (125 mil nomes) estoura a pilha
+        do JavaScript ("Maximum call stack size exceeded") e a lista nao
+        desenha: aplicar() junta os itens num laco."""
+        filtros = _fonte_do_modulo("filtros") + _fonte_do_modulo("selecao")
+        self.assertNotRegex(filtros, r"itens\.push\(\.\.\.")
+        self.assertNotRegex(filtros, r"candidatos\.push\(\.\.\.")
+
+    def test_numero_do_cartao_conta_toda_a_previa(self):
+        """O cartao conta a previa como a lista dela: marca alheia nao esconde
+        nome (a etiqueta na linha e o aviso), e o nome de fora do instantaneo,
+        ainda sem linha, conta tambem."""
+        roteiro = (
+            "const estado = { previa: new Set(['marca.com.br', 'limpo.com.br', 'fora.com.br']) };"
+            "process.stdout.write(JSON.stringify(contarPrevia()));")
+        self.assertEqual(self._rodar_lista(("contarPrevia",), roteiro), 3)
+        self.assertNotIn("passaMarca", _fonte_da_lista())
+        html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "site_modelo",
+                                 "conteudo", "ferramenta.html"), encoding="utf-8").read()
+        self.assertNotIn('<select id="marca"', html)
+
+    def test_nome_da_previa_sem_leitura_tem_a_situacao_da_consulta(self):
+        """Fora do instantaneo, o nome da previa nao aparece como "nao verificado"."""
+        roteiro = (
+            "const D = 0, SS = 1, NAO_VERIFICADO = -1;"
+            "const SITUACOES = { AGUARDANDO_LIBERACAO: 'aguardando', LIVRE: 'livre' };"
+            "const estado = { previa: new Set(['travou.com.br']),"
+            " dados: { status: ['LIVRE', 'AGUARDANDO_LIBERACAO'] } };"
+            "const linhas = [['travou.com.br', -1], ['outro.com.br', -1], ['travou.com.br', 0]];"
+            "process.stdout.write(JSON.stringify(linhas.map(situacaoDe)));")
+        r = self._rodar_lista(("nomeDaSituacao", "situacaoDe"), roteiro)
+        # a leitura de verdade (conferir) manda sobre a da previa
+        self.assertEqual(r, ["aguardando", "nao_verificado", "livre"])
+
+    TODOS = {"rodada": {"inicio": "2026-09-09T15:00:00-03:00"},
+             "extensoes": ["com.br", "net.br"], "motivos": ["nome curto", "tem número"],
+             "marcas": ["OK", "ATENCAO", "RISCO"],
+             "itens": [["a", 0, 50, [0], 0, 0], ["b", 0, 40, [0, 1], 2, 4, [3, 1], "Apostas"],
+                       ["c", 1, 30, [], 0, 0]]}
+
+    def test_linhas_dos_nomes_de_fora_do_instantaneo(self):
+        """dados.json leva nota e motivos so dos nomes da previa que ele nao tem."""
+        from garimpo.casos import previa
+        campo = previa.campo(self.ARQUIVO)
+        inicio = "2026-09-09T15:00:00-03:00"
+        com = previa.com_linhas(campo, {"a.com.br"}, self.TODOS, inicio)
+        self.assertEqual(com["nomes"], campo["nomes"])
+        self.assertEqual(com["linhas"], [["b.com.br", 40, ["nome curto", "tem número"], "RISCO",
+                                          4, [3, 1], "Apostas", 0]])
+        # o campo de ler() nao muda: o todos.json segue com o dele
+        self.assertNotIn("linhas", campo)
+
+    def test_linhas_so_com_todos_da_mesma_rodada(self):
+        from garimpo.casos import previa
+        campo = previa.campo(self.ARQUIVO)
+        self.assertEqual(previa.com_linhas(campo, set(), None, "2026-09-09T15:00:00-03:00"), campo)
+        self.assertEqual(previa.com_linhas(campo, set(), self.TODOS, "2026-10-14T15:00:00-03:00"), campo)
+        self.assertIsNone(previa.com_linhas(None, set(), self.TODOS, "2026-09-09T15:00:00-03:00"))
+
+    def test_linha_semeada_tem_as_posicoes_da_lista(self):
+        """A linha de fora do instantaneo segue as posicoes de estado.js."""
+        js = _fonte_da_lista()
+        # "const D = 0, SS = 1, ...;" e "const CT = 10;" em estado.js
+        estado_js = js[:js.index("const NAO_VERIFICADO")]
+        posicoes = {k: int(v) for k, v in re.findall(r"\b([A-Z][A-Z0-9]*) = (\d+)[,;]", estado_js)
+                    if k in ("D", "SS", "N", "M", "MK", "CT", "LK", "SN", "RN")}
+        self.assertEqual(len(posicoes), 9, posicoes)
+        roteiro = (
+            "const NAO_VERIFICADO = -1;"
+            "const estado = { porDominio: new Map(), elegiveis: new Set() };"
+            "const normalizarTermo = (t) => t.toLowerCase(); function restaurarConferido() {}"
+            "const l = linhaSemLeitura('Loja.com.br', 'Loja', 50, [1], 2, 4, [3, 1], 'Apostas');"
+            "process.stdout.write(JSON.stringify([l, estado.porDominio.get('Loja.com.br') === l]));")
+        linha, guardada = self._rodar_lista(("linhaSemLeitura",), roteiro)
+        self.assertTrue(guardada)
+        p = posicoes
+        self.assertEqual([linha[p[k]] for k in ("D", "SS", "N", "M", "MK", "CT", "LK", "SN", "RN")],
+                         ["Loja.com.br", -1, 50, [1], 2, 4, [3, 1], "Apostas", "loja"])
+
+    def test_previa_completa_nao_baixa_o_todos_json(self):
+        """Com as `linhas`, o cartao e o link da previa nao esperam o todos.json."""
+        js = _fonte_da_lista()
+        cartao = js[js.index("async function escolherFiltro"):js.index("function filtroInicial")]
+        self.assertIn("(filtro === 'previa' && !estado.previaCompleta)", cartao)
+        link = js[js.index("async function iniciar"):js.index("conferirAoAbrir();")]
+        self.assertIn("(estado.filtro === 'previa' && !estado.previaCompleta)", link)
+        self.assertLess(link.index("semearPrevia();"), link.index("lerAcompanhados()"))
+        # a juncao do todos.json cede a vez em pedacos
+        baixar = js[js.index("async function baixarRodada"):]
+        self.assertIn("await cederAVez()", baixar[:baixar.index("\n}\n")])
+
+    def test_aviso_da_carga_diz_o_tamanho_de_hoje(self):
+        """O todos.json comprimido passa de 0,9 MB: o aviso diz cerca de 1 MB."""
+        js = _fonte_da_lista()
+        self.assertIn("(cerca de 1 MB)", js)
+        self.assertNotIn("0,8 MB", js)
+
+
+class TestElegiveisNaLista(unittest.TestCase):
+    """
+    O cartao "Elegiveis ao leilao" entre a lista da rodada e a primeira
+    leitura. A lista oficial dos elegiveis sai junto com a da rodada, e ate a
+    primeira leitura o instantaneo nao tem linha de nenhum deles: contado so
+    nele, o cartao dava zero e sumia, com a lista ja publicada.
+    """
+
+    TODOS = TestPreviaNaLista.TODOS
+    INICIO = "2026-09-09T15:00:00-03:00"
+    _rodar_lista = TestPreviaNaLista._rodar_lista
+
+    def test_campo_tem_todos_os_nomes_e_as_linhas_dos_de_fora(self):
+        from garimpo.casos import elegiveis
+        campo = elegiveis.campo(["b.com.br", "a.com.br"], {"a.com.br"}, self.TODOS, self.INICIO)
+        self.assertEqual(campo["nomes"], ["a.com.br", "b.com.br"])
+        self.assertEqual(campo["linhas"], [["b.com.br", 40, ["nome curto", "tem número"], "RISCO",
+                                            4, [3, 1], "Apostas", 0]])
+        # sem leitura nenhuma, todo elegivel tem linha
+        todos = elegiveis.campo(["a.com.br", "b.com.br", "c.net.br"], set(), self.TODOS, self.INICIO)
+        self.assertEqual([linha[0] for linha in todos["linhas"]], todos["nomes"])
+
+    def test_campo_deixa_de_fora_o_elegivel_de_outra_rodada(self):
+        """O banco que atravessa rodadas guarda a marca em nome que ja saiu da lista."""
+        from garimpo.casos import elegiveis
+        campo = elegiveis.campo(["a.com.br", "velho.com.br"], set(), self.TODOS, self.INICIO)
+        self.assertEqual(campo["nomes"], ["a.com.br"])
+        self.assertIsNone(elegiveis.campo(["velho.com.br"], set(), self.TODOS, self.INICIO))
+        self.assertIsNone(elegiveis.campo([], {"a.com.br"}, self.TODOS, self.INICIO))
+
+    def test_campo_sem_o_todos_da_rodada_sai_sem_linhas(self):
+        from garimpo.casos import elegiveis
+        for todos, inicio in ((None, self.INICIO), (self.TODOS, "2026-10-14T15:00:00-03:00")):
+            self.assertEqual(elegiveis.campo(["a.com.br"], set(), todos, inicio),
+                             {"nomes": ["a.com.br"]})
+
+    def test_o_build_tira_os_nomes_do_banco(self):
+        """A consulta que o exportar_site.py faz devolve so os elegiveis, em ordem."""
+        from garimpo.adaptadores.repositorio import Candidato, Repositorio
+        from garimpo.casos import instantaneo
+        repo = Repositorio(os.path.join(tempfile.mkdtemp(), "dados.db"))
+        repo.gravar_pool([Candidato(dominio="b.com.br", fonte="elegivel", elegivel=True, nota=40),
+                          Candidato(dominio="a.com.br", fonte="elegivel", elegivel=True, nota=50),
+                          Candidato(dominio="c.net.br", fonte="liberacao", nota=30)])
+        self.assertEqual(repo.dominios_de("elegivel = 1", "dominio ASC", 1_000_000),
+                         ["a.com.br", "b.com.br"])
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "exportar_site.py"),
+                  encoding="utf-8") as f:
+            build = f.read()
+        self.assertRegex(build, r'dados\["elegiveis"\] = elegiveis\.campo\(\s*'
+                                r'repo\.dominios_de\("elegivel = 1", "dominio ASC", 1_000_000\)')
+        # o campo existe em todo instantaneo: sem o build, null
+        self.assertIsNone(instantaneo.exportar([], instantaneo.Metadados(gerado_em="x"))["elegiveis"])
+
+    def test_linha_sem_leitura_ja_nasce_elegivel(self):
+        """Elegivel vem da lista oficial: a linha de fora do instantaneo leva a marca."""
+        js = _fonte_da_lista()
+        estado_js = js[:js.index("const NAO_VERIFICADO")]
+        e = int(re.search(r"\bE = (\d+)[,;]", estado_js).group(1))
+        roteiro = (
+            "const NAO_VERIFICADO = -1;"
+            "const estado = { porDominio: new Map(), elegiveis: new Set(['leilao.com.br']) };"
+            "const normalizarTermo = (t) => t; function restaurarConferido() {}"
+            "const provisorios = new Set();"
+            "process.stdout.write(JSON.stringify(["
+            " linhaSemLeitura('leilao.com.br', 'leilao', 50, [], 0),"
+            " linhaSemLeitura('outro.com.br', 'outro', 50, [], 0),"
+            " (estado.porDominio.clear(), garantirLinha('leilao.com.br')),"
+            " garantirLinha('solto.com.br')]));")
+        linhas = self._rodar_lista(("linhaSemLeitura", "garantirLinha"), roteiro)
+        self.assertEqual([linha[e] for linha in linhas], [1, 0, 1, 0])
+
+    def test_cartao_conta_a_lista_oficial_e_nao_so_o_instantaneo(self):
+        roteiro = (
+            "const E = 4; const FILTROS = { elegiveis: (it) => it[E] === 1 };"
+            "const lido = ['lido.com.br', 2, 3, 80, 1]; const comum = ['comum.com.br', 0, 0, 70, 0];"
+            "const estado = { elegiveis: new Set(), porDominio: new Map([[lido[0], lido]]),"
+            " dados: { itens: [lido, comum] } };"
+            "function visiveis() { return estado.dados.itens; }"
+            "const semCampo = elegiveisDaRodada().map((it) => it[0]);"
+            "estado.elegiveis = new Set(['lido.com.br', 'fora.com.br']);"
+            "const comCampo = elegiveisDaRodada().map((it) => (it ? it[0] : null));"
+            "process.stdout.write(JSON.stringify([semCampo, comCampo]));")
+        sem_campo, com_campo = self._rodar_lista(("elegiveisDaRodada",), roteiro)
+        # instantaneo sem o campo: os que ele marca, como antes
+        self.assertEqual(sem_campo, ["lido.com.br"])
+        # com o campo, o elegivel ainda sem linha conta tambem
+        self.assertEqual(com_campo, ["lido.com.br", None])
+
+    def test_cartao_fica_de_pe_antes_da_primeira_leitura(self):
+        """Sem leitura, os cartoes que dependem da consulta somem; o dos elegiveis nao."""
+        js = _fonte_da_lista()
+        painel = js[js.index("function pintarContagens"):js.index("function textoDaConferencia")]
+        sem_leitura = painel[painel.rindex("if (aConferir()) {"):]
+        escondidos = re.search(r"for \(const f of \[(.*?)\]\)", sem_leitura, re.S).group(1)
+        self.assertNotIn("'elegiveis'", escondidos)
+        self.assertIn("'todos'", escondidos)
+        self.assertIn("cardEleg.classList.toggle('escondido', !estado.elegiveis.size);", sem_leitura)
+        # o numero e o "fora do leilao" saem da lista oficial
+        self.assertIn("contagem.elegiveis = elegiveis.length;", painel)
+        self.assertIn("elegiveis.filter((it) => !it || it[SS] !== iLeilao)", painel)
+        # a lista do cartao: a base e a lista oficial, nao o instantaneo
+        filtros = js[js.index("function aplicar("):]
+        self.assertIn("if (estado.filtro === 'elegiveis' && estado.elegiveis.size) {\n"
+                      "    base = [...estado.elegiveis].map(garantirLinha);", filtros)
+
+    def test_cartao_nao_baixa_o_todos_json(self):
+        """Com as `linhas`, o cartao e o link ?filtro=elegiveis nao esperam o todos.json."""
+        js = _fonte_da_lista()
+        cartao = js[js.index("async function escolherFiltro"):js.index("function filtroInicial")]
+        self.assertIn("(filtro === 'elegiveis' && !estado.elegiveisCompleta)", cartao)
+        inicio = js[js.index("async function iniciar"):js.index("conferirAoAbrir();")]
+        self.assertIn("(estado.filtro === 'elegiveis' && !estado.elegiveisCompleta)", inicio)
+        # a lista oficial antes de qualquer linha sem leitura nascer, e as
+        # linhas dela antes de os acompanhados criarem provisoria
+        self.assertLess(inicio.index("estado.elegiveis = new Set("), inicio.index("semearPrevia();"))
+        self.assertLess(inicio.index("semearElegiveis();"), inicio.index("lerAcompanhados()"))
+
+    def test_ajuda_do_cartao_soma_o_numero_dele(self):
+        """Com a rodada aberta, Joias + Em leilao nao fechava com o cartao: o
+        elegivel com candidato (em "Disputados") e o ainda sem leitura nao
+        apareciam em lugar nenhum. A ajuda diz as partes, e elas somam."""
+        roteiro = (
+            "const SS = 1, NAO_VERIFICADO = -1, iSemComp = 0, iDisputado = 1, iLeilao = 2;"
+            "const num = (n) => n.toLocaleString('pt-BR'); const tr = (s) => s;"
+            "const els = [['a', 2], ['b', 2], ['c', 1], ['d', 0], ['e', 0], ['f', 0],"
+            " ['g', -1], undefined, ['h', 4]];"
+            "const c = composicaoDosElegiveis(els);"
+            "const so = composicaoDosElegiveis([['a', 2], ['d', 0]]);"
+            "process.stdout.write(JSON.stringify([c, ajudaDosElegiveis(c), ajudaDosElegiveis(so),"
+            " ajudaDosElegiveis(composicaoDosElegiveis([]))]));")
+        c, texto, curto, vazio = self._rodar_lista(("composicaoDosElegiveis", "ajudaDosElegiveis"), roteiro)
+        self.assertEqual(c, {"leilao": 2, "comCandidato": 1, "semCandidato": 3,
+                             "semLeitura": 2, "outros": 1})
+        self.assertEqual(sum(c.values()), 9)
+        self.assertEqual(texto, "Com dois candidatos, vão a leilão em vez de travar. Agora: 2 em leilão, "
+                                "1 com candidato, 3 sem candidato à vista, 2 ainda sem leitura "
+                                "e 1 em outra situação")
+        self.assertEqual(curto, "Com dois candidatos, vão a leilão em vez de travar. "
+                                "Agora: 1 em leilão e 1 sem candidato à vista")
+        self.assertEqual(vazio, "Com dois candidatos, vão a leilão em vez de travar")
+        js = _fonte_da_lista()
+        painel = js[js.index("function pintarContagens"):js.index("function textoDaConferencia")]
+        self.assertIn("ajudaDosElegiveis(composicaoDosElegiveis(elegiveis))", painel)
+        # a conta mora num lugar so: a ajuda de "Em leilao" volta a frase simples
+        self.assertNotIn("elegíveis já abriram", js)
+
+    def test_disputados_nao_diz_que_o_elegivel_trava(self):
+        """No elegivel, o segundo pedido abre leilao: "com dois ou mais,
+        ninguem leva" sozinho mandaria nao se candidatar justo nele."""
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "site_modelo",
+                               "conteudo", "ferramenta.html"), encoding="utf-8") as f:
+            html = f.read()
+        ajuda = re.search(r'id="ajuda-disputados"[^>]*>([^<]*)<', html).group(1)
+        self.assertIn("no elegível, o segundo abre leilão", ajuda)
+
+    def test_etiqueta_elegivel_abre_a_ficha(self):
+        """O title nao aparece no toque: com a ficha carregada, a etiqueta e
+        botao que a abre; a regra vai no title e no texto do leitor de tela."""
+        sem_ficha, com_ficha = TestDesfechoDaLinha.na_lista("""
+L.estado.dados = { status: ['LIBERACAO_LIVRE'], rodada: %s, linha: LINHA, elegiveis: { nomes: [] }, itens: [] };
+L.definirIndices(L.estado.dados.status);
+const um = ['um.com.br', 0, 0, 80, 1];
+const sem = L.etiquetaElegivel(um);
+window.Ficha = { abrir() {} };
+return [sem, L.etiquetaElegivel(um)];
+""" % json.dumps(TestDesfechoDaLinha.RODADA), agora=TestDesfechoDaLinha.RELOGIO["aberta"])
+        self.assertTrue(sem_ficha.startswith('<span class="pilula-elegivel"'))
+        self.assertIn('<button type="button" class="pilula-elegivel" data-ficha="um.com.br"', com_ficha)
+        self.assertIn("com dois candidatos, vai a leilão em vez de travar", com_ficha)
+
+
+
+class TestLeiloesDeRodadasAnteriores(unittest.TestCase):
+    """Todo nome da lista oficial de leiloes aparece no site, nunca so os da rodada (24/10/2026).
+
+    A lista tinha 15 nomes, 14 de rodadas anteriores, e o cartao "Em leilao" mostrava 1 e
+    dizia "ainda abertos". O RDAP responde competitive-release-process-closed para todos os
+    15, entao nem "ainda abertos" se sustenta: o cartao so afirma o que a lista oficial diz."""
+
+    def test_nome_da_lista_ou_tem_linha_ou_esta_em_leiloes_de_antes(self):
+        from garimpo.casos import leiloes
+        lista = json.dumps(["netpay.com.br", "vacina.com.br", "macaco.com.br"])
+        antes = leiloes.de_antes(lista, {"netpay.com.br", "outro.com.br"})
+        self.assertEqual(antes, ["macaco.com.br", "vacina.com.br"])
+        # a uniao com os conhecidos cobre a lista inteira: nenhum leilao some
+        self.assertEqual(set(json.loads(lista)), (set(antes) | {"netpay.com.br"}))
+
+    def test_lista_ausente_ou_torta_nao_derruba_a_publicacao(self):
+        from garimpo.casos import leiloes
+        for ruim in (None, "", "{", "123", '{"a": 1}'):
+            self.assertEqual(leiloes.de_antes(ruim, set()), [])
+
+    def test_exportador_grava_o_campo_e_o_cartao_nao_promete_lance_aberto(self):
+        raiz = os.path.dirname(os.path.abspath(__file__))
+        build = open(os.path.join(raiz, "exportar_site.py"), encoding="utf-8").read()
+        self.assertIn('dados["leiloes_de_antes"] = leiloes.de_antes(', build)
+        painel = open(os.path.join(raiz, "site_modelo", "lista", "painel.js"), encoding="utf-8").read()
+        self.assertIn("leiloes_de_antes", painel)
+        # "ainda abertos" afirma que ainda se da lance, e nenhuma fonte oficial diz isso
+        self.assertNotIn("Ainda abertos", painel)
+
+
+
+
+
+class TestAvisosPorEmail(unittest.TestCase):
+    """O campo de e-mail dos avisos da rodada (04/10/2026): aparece na
+    pagina inicial e na janela da rodada, nunca na janela de um nome, e fala
+    so do Liberados."""
+
+    RAIZ = os.path.dirname(os.path.abspath(__file__))
+
+    def ler(self, *partes):
+        with open(os.path.join(self.RAIZ, *partes), encoding="utf-8") as f:
+            return f.read()
+
+    def test_avisos_js_e_copiado_e_carregado_antes_da_agenda(self):
+        import exportar_site
+        self.assertIn("avisos.js", exportar_site.ESTATICOS)
+        html = self.ler("site_modelo", "conteudo", "ferramenta.html")
+        scripts = re.search(r"^scripts:\s*(.+)$", html, re.M).group(1)
+        lista = [s.strip() for s in scripts.split(",")]
+        self.assertLess(lista.index("avisos.js"), lista.index("agenda.js"))
+
+    def test_bloco_da_pagina_inicial_sem_nome_pessoal(self):
+        html = self.ler("site_modelo", "conteudo", "ferramenta.html")
+        bloco = re.search(r'<div id="avisos-textos" hidden>.*?</div>', html, re.S).group(0)
+        # na pagina inicial o campo nao esta no HTML: a linha da lista e
+        # montada por avisos.js
+        self.assertNotIn("data-avisos=", html)
+        # autor.json nao existe em toda copia do motor; sem ele, so a frase
+        caminho = os.path.join(self.RAIZ, "site_modelo", "autor.json")
+        autor = json.loads(self.ler("site_modelo", "autor.json"))["nome"] if os.path.exists(caminho) else ""
+        for texto in (bloco, self.ler("site_modelo", "avisos.js"),
+                      self.ler("site_modelo", "conteudo", "avisos.html")):
+            if autor:
+                self.assertNotIn(autor.split()[0], texto)
+            self.assertNotIn("outros projetos", texto)
+
+    def test_envio_sem_form_por_causa_da_csp(self):
+        js = self.ler("site_modelo", "avisos.js")
+        self.assertIn("/api/avisos/inscrever", js)
+        self.assertIn("/api/avisos/confirmar", js)
+        self.assertNotIn("<form", js)
+        self.assertNotIn("<form", self.ler("site_modelo", "conteudo", "avisos.html"))
+
+    def test_email_so_na_janela_da_rodada(self):
+        """A janela de um nome (eventoDaRodada com dominio, a ficha) nao
+        promete aviso por e-mail: a lista e da rodada."""
+        fase = self.ler("site_modelo", "lista", "fase.js")
+        corpo = re.search(r"function eventoDaRodada\(abre, dominio\) \{(.*?)\n\}", fase, re.S).group(1)
+        self.assertNotIn("avisos", corpo)
+        self.assertEqual(fase.count("avisos: AVISOS_DA_RODADA"), 3)
+        self.assertNotIn("avisos", self.ler("site_modelo", "ficha.js"))
+        agenda = self.ler("site_modelo", "agenda.js")
+        self.assertIn("ev.avisos && window.Avisos && !window.Avisos.inscrito()", agenda)
+
+    def test_quem_ja_deu_email_nao_ve_o_bloco_antes_da_pintura(self):
+        layout = self.ler("site_modelo", "layout.html")
+        self.assertIn('localStorage.getItem("avisos") === "inscrito"', layout)
+        self.assertIn("avisos-inscrito", layout)
+
+    def test_toque_rente_vale_o_botao_mais_perto(self):
+        """Toque que nao acerta nada clicavel na linha vai ao botao mais
+        perto (ate PERTO px), so com o dedo, e nunca ao nome (link externo)."""
+        js = self.ler("site_modelo", "lista", "eventos.js")
+        corpo = re.search(r"function botaoPerto\(e\) \{(.*?)\n\}", js, re.S).group(1)
+        self.assertIn("const PERTO = 12;", js)
+        self.assertIn("e.pointerType !== 'mouse'", corpo)
+        self.assertIn("e.isTrusted", corpo)          # o clique sintetico nao volta
+        self.assertIn("e.target.closest('button, a, input, label, select')", corpo)
+        self.assertIn("const ALVOS_DA_LINHA = 'button:not(:disabled)';", js)
+        ouvinte = js[js.index("$('#corpo-tabela').addEventListener('click'"):]
+        self.assertLess(ouvinte.index("botaoPerto(e)"), ouvinte.index("[data-links]"))
+
+    def test_dialogos_da_linha_nao_piscam_no_celular(self):
+        """O toque no "i" e em "N links" no celular abre o dialogo sem piscar:
+        sem o realce de toque do navegador por cima do dialogo, sem :hover
+        grudado, quem aponta sem pular de baixo para o topo, e a ficha sem
+        pintar o historico acima do .com ja pintado (medido em 04/10/2026)."""
+        extra = self.ler("site_modelo", "extra.css")
+        estilo = self.ler("web", "style.css")
+        self.assertIn("button.botao-ficha, button.pilula-links, button.pontocom "
+                      "{ -webkit-tap-highlight-color: transparent; }", extra)
+        # hover dessas etiquetas so dentro de @media (hover: hover)
+        for css, seletor in ((extra, "button.botao-ficha:hover"), (estilo, "button.pilula-links:hover {"),
+                             (estilo, "button.pontocom:hover {")):
+            antes = css[:css.index(seletor)]
+            self.assertTrue(antes.rstrip().endswith("@media (hover: hover) {"), seletor)
+        # quem aponta: topo fixo, e abre ja cheio quando a lista chega cedo
+        bloco = re.search(r"\.dialogo\.dialogo-links \{(.*?)\}", estilo, re.S).group(1)
+        self.assertIn("margin-top: var(--links-topo);", bloco)
+        links = self.ler("site_modelo", "lista", "links.js")
+        abrir = links[links.index("async function abrirLinks"):]
+        self.assertLess(abrir.index("ESPERA_CHEIO"), abrir.index("showModal()"))
+        eventos = self.ler("site_modelo", "lista", "eventos.js")
+        self.assertIn("addEventListener('pointerdown'", eventos)
+        self.assertIn("adiantarLinks(links.dataset.links)", eventos)
+        # a ficha pinta uma vez, depois do historico; o .com vem no fim
+        ficha = self.ler("site_modelo", "ficha.js")
+        corpo = ficha[ficha.index("let pronto = false;"):ficha.index("document.addEventListener('click', (e) => {\n    const a = e.target.closest && e.target.closest('[data-ficha]')")]
+        self.assertIn("if (aberto !== nome || !pronto) return;", corpo)
+        self.assertLess(corpo.index("await fatosDoHistorico"), corpo.index("situacao.textContent = frase"))
+
+    def test_promessa_inclui_novidades_so_do_liberados(self):
+        """05/10/2026: a linha promete os 10 e as novidades do Liberados, e a
+        Privacidade e /avisos/ dizem o mesmo, para o consentimento bater com
+        o pedido. Novidade de outro projeto nao (recusado em 04/10/2026).
+        12/12/2026: na rodada aberta a frase do computador cabe numa linha a
+        1280px, sem a cauda ", por e-mail". O celular (frase curta) nao muda."""
+        fase = self.ler("site_modelo", "lista", "fase.js")
+        corpo = re.search(r"function pintarAvisos\(.*?\n\}", fase, re.S).group(0)
+        # um titulo por fase: antes da lista, lista saiu, rodada aberta, fim.
+        # O comentario da funcao tambem cita "novidades do Liberados", entao
+        # a conta e nas aspas, nao no texto solto.
+        self.assertEqual(corpo.count("novidades do Liberados, por e-mail"), 3)
+        self.assertEqual(corpo.count("novidades do Liberados'"), 1)
+        self.assertEqual(len(re.findall(r"por e-mail['`]", corpo)), 3)
+        aberta = ("No último dia, os 10 de maior nota ainda sem concorrente à vista "
+                  "e as novidades do Liberados")
+        self.assertIn(aberta, corpo)
+        self.assertNotIn("da rodada, os 10 de maior nota ainda sem concorrente", corpo)
+        for idioma, frase in (
+            ("en", "On the round's last day, the 10 top-scored names still with no rival in sight, plus Liberados news"),
+            ("es", "El último día, los 10 de mayor nota aún sin competidor a la vista y las novedades de Liberados"),
+        ):
+            textos = json.loads(self.ler("site_modelo", "idiomas", f"{idioma}.json"))["textos"]
+            self.assertEqual(textos[aberta], frase)
+            self.assertFalse(frase.endswith("e-mail") or frase.endswith("correo"))
+        html = self.ler("site_modelo", "conteudo", "ferramenta.html")
+        self.assertIn("e as novidades do Liberados, por e-mail</span>", html)
+        # o celular (PR #151) segue com a frase curta e o botao "Quero"
+        self.assertIn('id="avisos-titulo-celular">Receba os melhores nomes antes da rodada fechar.</span>', html)
+        self.assertIn('id="avisos-botao-celular">Quero</span>', html)
+        self.assertIn('id="avisos-botao-celular-extra">receber por e-mail</span>', html)
+        self.assertIn("estes avisos e as novidades do Liberados",
+                      self.ler("site_modelo", "conteudo", "avisos.html"))
+
+    def test_lembrete_mora_na_contagem(self):
+        """04/10/2026: o "Lembrete na agenda" saiu de baixo da busca e foi para
+        a contagem, junto das datas; o rotulo da fase vai no nome acessivel,
+        para o icone nao sumir quando a fase muda."""
+        from garimpo.web import paginas
+        dados = {"gerado_em": "2026-10-04T12:00:00+00:00", "itens": [],
+                 "rodada": {"inicio": "2026-09-09T15:00:00-03:00", "fim": "2026-09-16T15:00:00-03:00"}}
+        relogio = paginas.relogio_da_pagina(dados)
+        self.assertIn('id="lembrar-rodada"', relogio)
+        self.assertLess(relogio.index('class="relogio-marcos"'), relogio.index('id="lembrar-rodada"'))
+        self.assertIn('<div class="relogio-direita">', relogio)
+        self.assertNotIn('id="lembrar-rodada"', self.ler("site_modelo", "conteudo", "ferramenta.html"))
+        fase = self.ler("site_modelo", "lista", "fase.js")
+        self.assertNotIn("botao.textContent", fase)
+        self.assertIn("rotularLembrete(botao,", fase)
+
+    def test_registrar_o_com_livre_no_maximo_tres(self):
+        """04/10/2026: no .com livre, no maximo tres registradores conhecidos,
+        com /ir/ (conta o clique) e "comparar preços" para quem quer pesquisar."""
+        js = self.ler("web", "pontocom.js")
+        lista = re.search(r"const REGISTRAR_COM = \[(.*?)\];", js, re.S).group(1)
+        ids = re.findall(r"\['(\w+)',", lista)
+        self.assertLessEqual(len(ids), 3)
+        self.assertIn('href="/ir/${id}?nome=', js)
+        self.assertIn("comparar preços", js)
+        self.assertIn(r"if (!/\.com$/.test(fqdn)) return '';", js)
+
+
+class TestRodadaId(unittest.TestCase):
+    """
+    A identidade da rodada (garimpo/dominio/linha_do_tempo.RodadaId): qual
+    rodada e, pelas datas do cabecalho da lista oficial, comparada em
+    segundos. Desconhecida nunca e "a mesma".
+    """
+
+    def test_mesma_rodada_em_fusos_diferentes(self):
+        from garimpo.dominio.linha_do_tempo import RodadaId
+        brasilia = RodadaId.de("2026-10-14T15:00:00-03:00", "2026-10-21T15:00:00-03:00")
+        utc = RodadaId.de("2026-10-14T18:00:00+00:00", "2026-10-21T18:00:00Z")
+        self.assertTrue(brasilia.conhecida)
+        self.assertTrue(brasilia.mesma(utc))
+        self.assertEqual(brasilia, utc)
+
+    def test_desconhecida_nunca_e_a_mesma(self):
+        from garimpo.dominio.linha_do_tempo import RodadaId
+        sem = RodadaId.de(None, None)
+        meia = RodadaId.de("2026-10-14T15:00:00-03:00", None)
+        ilegivel = RodadaId.de("ontem", "amanha")
+        for r in (sem, meia, ilegivel):
+            self.assertFalse(r.conhecida)
+            self.assertFalse(r.mesma(r))
+            self.assertFalse(r.mesma(sem))
+
+    def test_posterior_so_entre_conhecidas(self):
+        from garimpo.dominio.linha_do_tempo import RodadaId
+        setembro = RodadaId.de("2026-09-09T15:00:00-03:00", "2026-09-16T15:00:00-03:00")
+        outubro = RodadaId.de("2026-10-14T15:00:00-03:00", "2026-10-21T15:00:00-03:00")
+        self.assertTrue(outubro.posterior_a(setembro))
+        self.assertFalse(setembro.posterior_a(outubro))
+        self.assertFalse(outubro.posterior_a(outubro))
+        self.assertFalse(outubro.posterior_a(RodadaId.de(None, None)))
+        self.assertFalse(RodadaId.de(None, None).posterior_a(setembro))
+        self.assertFalse(outubro.mesma(setembro))
+
+    def test_do_instantaneo(self):
+        from garimpo.dominio.linha_do_tempo import RodadaId
+        dados = {"rodada": {"inicio": "2026-10-14T15:00:00-03:00",
+                            "fim": "2026-10-21T15:00:00-03:00"}}
+        self.assertTrue(RodadaId.do_instantaneo(dados).mesma(
+            RodadaId.de("2026-10-14T15:00:00-03:00", "2026-10-21T15:00:00-03:00")))
+        self.assertFalse(RodadaId.do_instantaneo({}).conhecida)
+        self.assertFalse(RodadaId.do_instantaneo(None).conhecida)
+
+
+class TestEstadoDaRodada(unittest.TestCase):
+    """
+    garimpo/casos/estado_da_rodada.py pela interface: abrir, juntar,
+    exportar, candidatos e a costura da Varredura (um, gravar_leitura).
+    Listas falsas, sem rede.
+    """
+
+    INICIO = "2026-10-14T15:00:00-03:00"
+    FIM = "2026-10-21T15:00:00-03:00"
+    INICIO_SET = "2026-09-09T15:00:00-03:00"
+    FIM_SET = "2026-09-16T15:00:00-03:00"
+    VOCAB = (set(), set())
+
+    def setUp(self):
+        import shutil
+        self.raiz = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.raiz, ignore_errors=True)
+
+    # -- montagem ---------------------------------------------------------
+
+    def _rodada(self, nomes=("a.com.br", "b.com.br", "c.com.br"), *,
+                em_leilao=(), lido=True, inicio=INICIO, fim=FIM):
+        from garimpo.adaptadores.registrobr import Rodada
+        return Rodada(liberacao=list(nomes), elegiveis=set(nomes),
+                      em_leilao=set(em_leilao), inicio=inicio, fim=fim,
+                      em_leilao_lido=lido,
+                      em_leilao_em="2026-10-15T13:00:00-03:00" if lido else None)
+
+    def _leitura(self, nome, situacao, quando, candidatos=0, em_leilao=False):
+        return Candidato(nome, fonte="elegivel", elegivel=True, nota=90,
+                         em_leilao=em_leilao, situacao=situacao,
+                         candidatos=candidatos, verificado_em=quando)
+
+    def _arquivo(self, nome, leituras, *, inicio=INICIO, fim=FIM,
+                 em_leilao_em=None):
+        from garimpo.casos.estado_da_rodada import Arquivo
+        caminho = os.path.join(self.raiz, nome)
+        instantaneo.escrever(instantaneo.exportar(
+            leituras, instantaneo.Metadados(
+                gerado_em="2026-10-15T12:00:00-03:00", inicio=inicio, fim=fim,
+                em_leilao_em=em_leilao_em)), caminho)
+        return Arquivo(caminho)
+
+    def _abrir(self, origens=(), rodada=None, **opcoes):
+        from garimpo.casos.estado_da_rodada import EstadoDaRodada
+        opcoes.setdefault("aberta", True)
+        estado = EstadoDaRodada.abrir(rodada or self._rodada(), self.VOCAB,
+                                      list(origens), **opcoes)
+        self.addCleanup(estado.fechar)
+        return estado
+
+    def _situacao(self, dados, nome):
+        item = next(i for i in dados["itens"] if i[instantaneo.I_DOMINIO] == nome)
+        return dados["status"][item[instantaneo.I_SITUACAO]]
+
+    # -- a identidade -----------------------------------------------------
+
+    def test_lista_sem_janela_falha_alto(self):
+        from garimpo.casos.estado_da_rodada import EstadoDaRodada, RodadaSemIdentidade
+        with self.assertRaises(RodadaSemIdentidade):
+            EstadoDaRodada.abrir(self._rodada(inicio=None, fim=None), self.VOCAB,
+                                 [], aberta=True)
+
+    def test_o_banco_de_outra_rodada_nao_entra_nos_candidatos(self):
+        """
+        O caminho persistente: linhas de setembro (com e sem leitura) no
+        banco nao entram nos candidatos de outubro, nem viram alvo como
+        "nunca lido".
+        """
+        banco = Repositorio(os.path.join(self.raiz, "dados.db"))
+        self.addCleanup(banco.fechar)
+        velhos = [Candidato(f"velho{i}.com.br", nota=80) for i in range(5)]
+        banco.gravar_pool(velhos)
+        banco.restaurar([self._leitura("lido.com.br", Situacao.LIBERACAO_LIVRE,
+                                       "2026-09-10T10:00:00-03:00")])
+        banco.set_meta("rodada_inicio", self.INICIO_SET)
+        banco.set_meta("rodada_fim", self.FIM_SET)
+
+        estado = self._abrir([], banco=banco)
+
+        nomes = {c.dominio for c in estado.candidatos()}
+        self.assertEqual(nomes, {"a.com.br", "b.com.br", "c.com.br"})
+        self.assertTrue(all(c.situacao is None for c in estado.candidatos()))
+        from garimpo.casos import manutencao
+        alvos = manutencao.alvos(banco, 2_000_000_000, 1000)
+        self.assertLessEqual(len(alvos), 3)
+        # e o banco agora diz de que rodada e
+        self.assertEqual(estado.exportar("instantaneo")["rodada"],
+                         {"inicio": self.INICIO, "fim": self.FIM})
+
+    def test_o_banco_da_mesma_rodada_guarda_leitura_e_marcacao(self):
+        banco = Repositorio(os.path.join(self.raiz, "dados.db"))
+        self.addCleanup(banco.fechar)
+        self._abrir([], banco=banco)
+        banco.marcar("a.com.br", True)
+        estado = self._abrir([], banco=banco)
+        estado.gravar_leitura("a.com.br", Leitura(Situacao.LIBERACAO_DISPUTADA, 2))
+        estado = self._abrir([], banco=banco)
+        guardado = estado.um("a.com.br")
+        self.assertTrue(guardado.marcado)
+        self.assertIs(guardado.situacao, Situacao.LIBERACAO_DISPUTADA)
+
+    # -- a leitura mais nova vence ----------------------------------------
+
+    def test_a_leitura_mais_nova_vence_nas_duas_ordens(self):
+        dados = self._arquivo("dados.json", [self._leitura(
+            "a.com.br", Situacao.LIBERACAO_LIVRE, "2026-10-15T10:00:00-03:00")])
+        casa = self._arquivo("casa.json", [self._leitura(
+            "a.com.br", Situacao.REGISTRADO, "2026-10-15T11:00:00-03:00")])
+        for origens in ([dados, casa], [casa, dados]):
+            with self.subTest(ordem=[o.nome for o in origens]):
+                saida = self._abrir(origens).exportar("instantaneo")
+                self.assertEqual(self._situacao(saida, "a.com.br"),
+                                 Situacao.REGISTRADO.value)
+
+    def test_casa_de_outra_rodada_e_ignorada(self):
+        dados = self._arquivo("dados.json", [self._leitura(
+            "a.com.br", Situacao.LIBERACAO_LIVRE, "2026-10-15T10:00:00-03:00")])
+        casa = self._arquivo("casa.json", [self._leitura(
+            "a.com.br", Situacao.REGISTRADO, "2026-10-15T11:00:00-03:00")],
+            inicio=self.INICIO_SET, fim=self.FIM_SET)
+        estado = self._abrir([dados, casa])
+        self.assertEqual(self._situacao(estado.exportar("instantaneo"), "a.com.br"),
+                         Situacao.LIBERACAO_LIVRE.value)
+        self.assertTrue(any("casa.json" in r and "outra rodada" in r
+                            for r in estado.relatos))
+
+    def test_no_empate_fica_o_banco(self):
+        banco = Repositorio(os.path.join(self.raiz, "dados.db"))
+        self.addCleanup(banco.fechar)
+        self._abrir([], banco=banco)
+        banco.restaurar([self._leitura("a.com.br", Situacao.LIBERACAO_DISPUTADA,
+                                       "2026-10-15T10:00:00-03:00", 2)])
+        dados = self._arquivo("dados.json", [self._leitura(
+            "a.com.br", Situacao.LIBERACAO_LIVRE, "2026-10-15T13:00:00+00:00")])
+        estado = self._abrir([dados], banco=banco)
+        self.assertIs(estado.um("a.com.br").situacao, Situacao.LIBERACAO_DISPUTADA)
+
+    # -- juntar -----------------------------------------------------------
+
+    def test_duas_rajadas_juntas_nao_perdem_leitura(self):
+        from garimpo.adaptadores import repositorio
+        e1, e2 = self._abrir(), self._abrir()
+        with unittest.mock.patch.object(repositorio, "agora",
+                                        return_value="2026-10-15T21:00:00-03:00"):
+            e1.gravar_leitura("a.com.br", Leitura(Situacao.LIBERACAO_LIVRE))
+            e1.gravar_leitura("b.com.br", Leitura(Situacao.LIBERACAO_LIVRE))
+        with unittest.mock.patch.object(repositorio, "agora",
+                                        return_value="2026-10-15T22:00:00-03:00"):
+            e2.gravar_leitura("b.com.br", Leitura(Situacao.LIBERACAO_DISPUTADA, 2))
+            e2.gravar_leitura("c.com.br", Leitura(Situacao.REGISTRADO))
+        caminho = os.path.join(self.raiz, "casa-e2.json")
+        instantaneo.escrever(e2.exportar("casa"), caminho)
+        self.assertNotIn("ritmo", e2.exportar("casa"))
+
+        from garimpo.casos.estado_da_rodada import Arquivo
+        self.assertEqual(e1.juntar(Arquivo(caminho)), 2)
+        casa = e1.exportar("casa")
+        self.assertEqual({i[0] for i in casa["itens"]},
+                         {"a.com.br", "b.com.br", "c.com.br"})
+        self.assertEqual(self._situacao(casa, "b.com.br"),
+                         Situacao.LIBERACAO_DISPUTADA.value)
+        self.assertEqual(casa["rodada"], {"inicio": self.INICIO, "fim": self.FIM})
+
+    def test_juntar_rodada_anterior_e_zero_e_posterior_levanta(self):
+        from garimpo.casos.estado_da_rodada import RodadaVirou
+        estado = self._abrir()
+        setembro = self._arquivo("set.json", [self._leitura(
+            "a.com.br", Situacao.REGISTRADO, "2026-09-10T10:00:00-03:00")],
+            inicio=self.INICIO_SET, fim=self.FIM_SET)
+        self.assertEqual(estado.juntar(setembro), 0)
+        self.assertIsNone(estado.um("a.com.br").situacao)
+        self.assertTrue(any("set.json" in r for r in estado.relatos))
+        novembro = self._arquivo("nov.json", [], inicio="2026-11-11T15:00:00-03:00",
+                                 fim="2026-11-18T15:00:00-03:00")
+        with self.assertRaises(RodadaVirou):
+            estado.juntar(novembro)
+
+    def test_da_main_le_pelo_git_e_tolera_a_falta(self):
+        from garimpo.casos.estado_da_rodada import DaMain
+        dados = instantaneo.exportar(
+            [self._leitura("a.com.br", Situacao.REGISTRADO, "2026-10-15T10:00:00-03:00")],
+            instantaneo.Metadados(gerado_em="x", inicio=self.INICIO, fim=self.FIM))
+        pedidos = []
+
+        def git(args):
+            pedidos.append(args)
+            return 0, json.dumps(dados)
+        estado = self._abrir([DaMain(git, "site/dados.json")])
+        self.assertIn(["show", "origin/main:site/dados.json"], pedidos)
+        self.assertIs(estado.um("a.com.br").situacao, Situacao.REGISTRADO)
+        for resposta in ((128, ""), (0, "  "), (0, "{nao e json")):
+            with self.subTest(resposta=resposta):
+                self.assertIsNone(DaMain(lambda a, r=resposta: r, "site/dados.json").ler())
+
+    # -- a lista de leiloes -----------------------------------------------
+
+    def test_lista_de_leiloes_invalida_nao_apaga_leilao_da_mesma_rodada(self):
+        dados = self._arquivo("dados.json", [self._leitura(
+            "a.com.br", Situacao.COMPETITIVO, "2026-10-15T10:00:00-03:00", 3,
+            em_leilao=True)], em_leilao_em="2026-10-15T09:00:00-03:00")
+        estado = self._abrir([dados], rodada=self._rodada(lido=False))
+        self.assertIs(estado.um("a.com.br").situacao_atual, Situacao.COMPETITIVO)
+        self.assertTrue(estado.um("a.com.br").em_leilao)
+
+    def test_lista_de_leiloes_invalida_sem_origem_nao_encerra_nem_conta(self):
+        banco = Repositorio(os.path.join(self.raiz, "dados.db"))
+        self.addCleanup(banco.fechar)
+        self._abrir([], banco=banco, rodada=self._rodada(em_leilao={"a.com.br"}))
+        banco.restaurar([self._leitura("a.com.br", Situacao.COMPETITIVO,
+                                       "2026-10-15T10:00:00-03:00", 3)])
+        estado = self._abrir([], banco=banco, rodada=self._rodada(lido=False))
+        self.assertIs(estado.um("a.com.br").situacao, Situacao.COMPETITIVO)
+        self.assertEqual(banco.meta("total_em_leilao"), "1")
+        self.assertEqual(len(json.loads(banco.meta("lista_em_leilao"))), 1)
+
+    # -- equivalencia com o varrer.preparar --------------------------------
+
+    def test_equivale_ao_preparar_na_mesma_fixture(self):
+        """
+        Mesmas listas, mesmo dados.json e mesmo casa.json: o pool e as
+        leituras que saem do abrir sao as do varrer.preparar de hoje.
+        """
+        import varrer
+        from garimpo.contexto import Contexto
+        from garimpo.dominio.frescor import epoch
+
+        rodada = self._rodada(("a.com.br", "b.com.br", "c.com.br", "d.com.br"),
+                              em_leilao={"d.com.br"})
+        anteriores = [
+            self._leitura("a.com.br", Situacao.LIBERACAO_LIVRE, "2026-10-15T09:00:00+00:00"),
+            self._leitura("b.com.br", Situacao.LIBERACAO_DISPUTADA, "2026-10-15T09:00:00+00:00", 1),
+            self._leitura("d.com.br", Situacao.LIBERACAO_LIVRE, "2026-10-15T09:00:00+00:00"),
+            # leitura de antes da abertura: volta para a fila
+            self._leitura("c.com.br", Situacao.AGUARDANDO_LIBERACAO, "2026-10-13T10:00:00-03:00"),
+            # fora da lista nova, com leitura desta rodada: fica, renotado
+            self._leitura("fora.com.br", Situacao.REGISTRADO, "2026-10-15T09:00:00+00:00"),
+            # leilao que saiu da lista oficial: encerrado
+            self._leitura("acabou.com.br", Situacao.COMPETITIVO, "2026-10-15T09:00:00+00:00", 2),
+        ]
+        casa = [self._leitura("a.com.br", Situacao.REGISTRADO, "2026-10-15T12:00:00-03:00"),
+                self._leitura("b.com.br", Situacao.LIBERACAO_LIVRE, "2026-10-15T05:00:00-03:00")]
+
+        ctx = Contexto(raiz=os.path.join(self.raiz, "antigo"))
+        self.addCleanup(ctx.repo.fechar)
+        dados_arq = self._arquivo("dados.json", anteriores)
+        casa_arq = self._arquivo("casa.json", casa)
+        os.makedirs(os.path.join(ctx.raiz, "leituras"), exist_ok=True)
+        os.makedirs(ctx.site, exist_ok=True)
+        import shutil
+        shutil.copy(dados_arq.caminho, ctx.instantaneo)
+        shutil.copy(casa_arq.caminho, os.path.join(ctx.raiz, "leituras", "casa.json"))
+
+        class Vocab:
+            def carregar(s, diga=None):
+                return self.VOCAB
+
+            def sinais_ruins(s):
+                return {}
+
+            def pontocom(s):
+                return {}, {}
+        ctx.baixar_rodada = lambda aviso=None: rodada
+        ctx.vocabularios = Vocab()
+        agora = epoch("2026-10-15T14:00:00-03:00")
+        with unittest.mock.patch("time.time", return_value=agora), \
+             unittest.mock.patch("builtins.print"):
+            varrer.preparar(ctx, pool.NOTA_MINIMA, pool.TETO_LIBERACAO)
+
+        estado = self._abrir([dados_arq, casa_arq], rodada=rodada, aberta=True)
+
+        def foto(candidatos):
+            pool_ = {c.dominio: (c.fonte, c.elegivel, c.em_leilao, c.nota, c.motivos)
+                     for c in candidatos if c.fonte != "historico"}
+            lidas = {c.dominio: (c.situacao, c.candidatos, c.verificado_em,
+                                 c.em_leilao, c.nota)
+                     for c in candidatos if c.situacao is not None}
+            return pool_, lidas
+        antes = foto(ctx.repo.buscar(limite=1_000_000))
+        depois = foto(estado.candidatos())
+        self.assertEqual(depois, antes)
+        # a fixture exercita o que diz exercitar
+        _, lidas = depois
+        self.assertIs(lidas["a.com.br"][0], Situacao.REGISTRADO)
+        self.assertIs(lidas["b.com.br"][0], Situacao.LIBERACAO_DISPUTADA)
+        self.assertIs(lidas["d.com.br"][0], Situacao.COMPETITIVO)
+        self.assertIn("fora.com.br", lidas)
+        self.assertNotIn("c.com.br", lidas)
+        self.assertNotIn("acabou.com.br", lidas)
+        saida = estado.exportar("instantaneo")
+        self.assertEqual(saida["total_rodada"], int(ctx.repo.meta("total_liberacao")))
+        self.assertEqual(saida["total_elegiveis"], int(ctx.repo.meta("total_elegiveis")))
+        self.assertEqual(saida["em_leilao_em"], ctx.repo.meta("em_leilao_em"))
+        self.assertEqual(saida["rodada"], {"inicio": ctx.repo.meta("rodada_inicio"),
+                                           "fim": ctx.repo.meta("rodada_fim")})
+
+
+class TestAppLocalImportar(unittest.TestCase):
+    """
+    O app local (garimpo/web/servidor.Servico) importa a rodada pelo estado
+    da rodada: lista de leiloes invalida nao encerra leilao nem zera a
+    contagem, a virada de rodada esquece as leituras velhas, e o
+    instantaneo exportado diz de que rodada e.
+    """
+
+    INICIO = "2026-10-14T15:00:00-03:00"
+    FIM = "2026-10-21T15:00:00-03:00"
+
+    class _Vocab:
+        def carregar(self, diga=None):
+            return (set(), set())
+
+        def sinais_ruins(self):
+            return {}
+
+        def pontocom(self):
+            return {}, {}
+
+    def setUp(self):
+        import shutil
+        from garimpo.contexto import Contexto
+        self.raiz = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.raiz, ignore_errors=True)
+        self.ctx = Contexto(raiz=self.raiz)
+        self.ctx.vocabularios = self._Vocab()
+        self.addCleanup(self.ctx.repo.fechar)
+
+    def _importar(self, rodada):
+        import time as _time
+        from garimpo.web.servidor import Servico
+        self.ctx.baixar_rodada = lambda aviso=None: rodada
+        servico = Servico(self.ctx)
+        ok, _ = servico.importar(pool.NOTA_MINIMA, pool.TETO_LIBERACAO)
+        self.assertTrue(ok)
+        while servico.ocupado:
+            _time.sleep(0.01)
+        return servico
+
+    def _rodada(self, em_leilao=(), lido=True, inicio=INICIO, fim=FIM):
+        from garimpo.adaptadores.registrobr import Rodada
+        return Rodada(liberacao=["a.com.br"], elegiveis={"a.com.br"},
+                      em_leilao=set(em_leilao), inicio=inicio, fim=fim,
+                      em_leilao_lido=lido,
+                      em_leilao_em="2026-10-15T13:00:00-03:00" if lido else None)
+
+    def test_lista_de_leiloes_invalida_nao_encerra_o_leilao(self):
+        self._importar(self._rodada(em_leilao={"a.com.br"}))
+        self.ctx.repo.restaurar([Candidato(
+            "a.com.br", fonte="elegivel", elegivel=True, nota=90,
+            situacao=Situacao.COMPETITIVO, candidatos=3,
+            verificado_em="2026-10-15T14:00:00-03:00")])
+        self._importar(self._rodada(lido=False))
+        self.assertIs(self.ctx.repo.um("a.com.br").situacao_atual, Situacao.COMPETITIVO)
+        self.assertEqual(self.ctx.repo.meta("total_em_leilao"), "1")
+
+    def test_virada_de_rodada_esquece_as_leituras(self):
+        self._importar(self._rodada(inicio="2026-09-09T15:00:00-03:00",
+                                    fim="2026-09-16T15:00:00-03:00"))
+        self.ctx.repo.restaurar([Candidato(
+            "a.com.br", fonte="elegivel", elegivel=True, nota=90,
+            # data depois da abertura de outubro: so a identidade separa
+            situacao=Situacao.REGISTRADO, verificado_em="2026-10-15T10:00:00-03:00")])
+        self._importar(self._rodada())
+        self.assertIsNone(self.ctx.repo.um("a.com.br").situacao)
+
+    def test_exportar_instantaneo_diz_a_rodada(self):
+        servico = self._importar(self._rodada())
+        self.assertEqual(servico.exportar_instantaneo()["rodada"],
+                         {"inicio": self.INICIO, "fim": self.FIM})
+
+
+class TestAvisarErroNoRodape(unittest.TestCase):
+    """11/11/2026: toda pagina tem como avisar um erro (antes so a Sobre tinha
+    o e-mail). mailto com o endereco da pagina no assunto, protegido da
+    ofuscacao de e-mail da zona."""
+
+    def test_toda_pagina_tem_o_link_com_a_url_dela(self):
+        from urllib.parse import unquote
+        from garimpo.web import paginas
+        p = paginas.Pagina(slug="exemplo", titulo="Exemplo", descricao="d", corpo="<p>x</p>")
+        html = paginas._rodape(p)
+        self.assertIn("Achou um erro? Avise", html)
+        self.assertIn("<!--email_off--><a href=\"mailto:contato@liberados.com.br?subject=", html)
+        self.assertIn(unquote("https%3A//liberados.com.br/exemplo/"), unquote(html))
+
+
+
+
+
+class TestCabecalhoDuasLinhasNoCelular(unittest.TestCase):
+    """03/12/2026: no celular, marca e botoes na primeira linha; abas na segunda, de ponta a ponta."""
+
+    def test_abas_vao_para_a_segunda_linha_inteira(self):
+        css = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "site_modelo", "extra.css"), encoding="utf-8").read()
+        i = css.index("@media (max-width: 47.999rem)")
+        bloco = css[i:css.index("\n}", i)]
+        self.assertIn("flex-wrap: wrap", bloco)
+        self.assertIn("flex: 1 0 100%", bloco)
+        self.assertIn("order: 3", bloco)
+        self.assertNotIn("font-size: 0", css[i:i + 2000])   # a marca aparece inteira
+
+
+

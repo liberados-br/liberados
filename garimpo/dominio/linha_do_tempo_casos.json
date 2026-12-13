@@ -1,0 +1,340 @@
+{
+ "linhas": {
+  "outubro_2026": {
+   "entrada": {"inicio": "2026-10-14T15:00:00-03:00", "fim": "2026-10-21T15:00:00-03:00", "gerado": "2026-10-15T00:09:34-03:00"},
+   "marcos": [
+    ["desde", "2026-09-16T15:00:00-03:00", "regra"],
+    ["lista", "2026-10-12T10:00:00-03:00", "lista"],
+    ["abre", "2026-10-14T15:00:00-03:00", "lista"],
+    ["aviso", "2026-10-19T15:00:00-03:00", "lista"],
+    ["ultimas", "2026-10-20T15:00:00-03:00", "lista"],
+    ["fecha", "2026-10-21T15:00:00-03:00", "lista"],
+    ["assentou", "2026-10-23T15:00:00-03:00", "lista"],
+    ["lista_seguinte", "2026-11-09T10:00:00-03:00", "regra"],
+    ["abre_seguinte", "2026-11-11T15:00:00-03:00", "regra"],
+    ["fecha_seguinte", "2026-11-18T15:00:00-03:00", "regra"]
+   ],
+   "por": "cabecalho da lista oficial de outubro (docs/historico/listas/2026-10-14-liberacao.txt.gz): periodo de 2026-10-14T15:00:00-03:00 a 2026-10-21T15:00:00-03:00, gerada em 2026-10-12T10:00:06-03:00; a seguinte pela regra da segunda quarta-feira, que bate com o Next de proclib-schedule.json lido em 12/10/2026 (11/11/2026); a lista dois dias antes, as 10h (L7)"
+  },
+  "setembro_2026": {
+   "entrada": {"inicio": "2026-09-09T15:00:00-03:00", "fim": "2026-09-16T15:00:00-03:00", "gerado": "2026-09-17T05:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-09-17T05:41:00-03:00"},
+   "marcos": [
+    ["desde", "2026-08-19T15:00:00-03:00", "regra"],
+    ["lista", "2026-09-07T10:00:00-03:00", "lista"],
+    ["abre", "2026-09-09T15:00:00-03:00", "lista"],
+    ["aviso", "2026-09-14T15:00:00-03:00", "lista"],
+    ["ultimas", "2026-09-15T15:00:00-03:00", "lista"],
+    ["fecha", "2026-09-16T15:00:00-03:00", "lista"],
+    ["assentou", "2026-09-18T15:00:00-03:00", "lista"],
+    ["lista_seguinte", "2026-10-12T10:00:00-03:00", "regra"],
+    ["abre_seguinte", "2026-10-14T15:00:00-03:00", "regra"],
+    ["fecha_seguinte", "2026-10-21T15:00:00-03:00", "regra"]
+   ],
+   "por": "cabecalho da lista oficial de setembro (docs/historico/listas/2026-09-09-liberacao.txt.gz): periodo de 2026-09-09T15:00:00-03:00 a 2026-09-16T15:00:00-03:00, gerada em 07/09 as 10h00m06 (L7); a seguinte pela regra, que a lista de outubro confirmou"
+  },
+  "dezembro_2025": {
+   "entrada": {"inicio": "2025-12-10T15:00:00-03:00", "fim": "2025-12-17T15:00:00-03:00", "gerado": "2025-12-08T10:00:08-03:00"},
+   "marcos": [
+    ["desde", "2025-11-19T15:00:00-03:00", "regra"],
+    ["lista", "2025-12-08T10:00:00-03:00", "lista"],
+    ["abre", "2025-12-10T15:00:00-03:00", "lista"],
+    ["aviso", "2025-12-15T15:00:00-03:00", "lista"],
+    ["ultimas", "2025-12-16T15:00:00-03:00", "lista"],
+    ["fecha", "2025-12-17T15:00:00-03:00", "lista"],
+    ["assentou", "2025-12-19T15:00:00-03:00", "lista"],
+    ["lista_seguinte", "2026-01-12T10:00:00-03:00", "regra"],
+    ["abre_seguinte", "2026-01-14T15:00:00-03:00", "regra"],
+    ["fecha_seguinte", "2026-01-21T15:00:00-03:00", "regra"]
+   ],
+   "por": "dezembro para janeiro, a virada do ano: cabecalho da lista de dezembro de 2025 (copia do Internet Archive, https://web.archive.org/web/20251208234105/https://registro.br/dominio/lista-processo-liberacao.txt): periodo de 2025-12-10T15:00:00-03:00 a 2025-12-17T15:00:00-03:00, gerada em 2025-12-08T10:00:08-03:00; a de janeiro pela regra, que o cabecalho da lista de janeiro confirmou (14 a 21/01/2026, gerada em 12/01 as 10h00m10; https://web.archive.org/web/20260114094122/https://registro.br/dominio/lista-processo-liberacao.txt)"
+  },
+  "janeiro_2026_seguinte_oficial": {
+   "entrada": {"inicio": "2026-01-14T15:00:00-03:00", "fim": "2026-01-21T15:00:00-03:00", "gerado": "2026-01-22T05:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-01-22T05:41:00-03:00", "oficial": "2026-02-12T15:00:00-03:00"},
+   "marcos": [
+    ["desde", "2025-12-17T15:00:00-03:00", "regra"],
+    ["lista", "2026-01-12T10:00:00-03:00", "lista"],
+    ["abre", "2026-01-14T15:00:00-03:00", "lista"],
+    ["aviso", "2026-01-19T15:00:00-03:00", "lista"],
+    ["ultimas", "2026-01-20T15:00:00-03:00", "lista"],
+    ["fecha", "2026-01-21T15:00:00-03:00", "lista"],
+    ["assentou", "2026-01-23T15:00:00-03:00", "lista"],
+    ["lista_seguinte", "2026-02-10T10:00:00-03:00", "oficial"],
+    ["abre_seguinte", "2026-02-12T15:00:00-03:00", "oficial"],
+    ["fecha_seguinte", "2026-02-19T15:00:00-03:00", "oficial"]
+   ],
+   "por": "a seguinte fora da regra: a rodada de fevereiro de 2026 abriu na quinta 12/02, nao na quarta 11/02 da regra (cabecalho da lista, copia do Internet Archive em https://web.archive.org/web/20260219073637/https://registro.br/dominio/lista-processo-liberacao.txt: periodo de 2026-02-12T15:00:00-03:00 a 2026-02-19T15:00:00-03:00, gerada em 2026-02-10T10:00:09-03:00); o calendario oficial (proclib-schedule.json) e a fonte que diria isso antes, e a lista e o fechamento da seguinte saem da abertura oficial"
+  },
+  "fevereiro_2026_quinta": {
+   "entrada": {"inicio": "2026-02-12T15:00:00-03:00", "fim": "2026-02-19T15:00:00-03:00", "gerado": "2026-02-10T10:00:09-03:00"},
+   "marcos": [
+    ["desde", "2026-01-21T15:00:00-03:00", "regra"],
+    ["lista", "2026-02-10T10:00:00-03:00", "lista"],
+    ["abre", "2026-02-12T15:00:00-03:00", "lista"],
+    ["aviso", "2026-02-17T15:00:00-03:00", "lista"],
+    ["ultimas", "2026-02-18T15:00:00-03:00", "lista"],
+    ["fecha", "2026-02-19T15:00:00-03:00", "lista"],
+    ["assentou", "2026-02-21T15:00:00-03:00", "lista"],
+    ["lista_seguinte", "2026-03-09T10:00:00-03:00", "regra"],
+    ["abre_seguinte", "2026-03-11T15:00:00-03:00", "regra"],
+    ["fecha_seguinte", "2026-03-18T15:00:00-03:00", "regra"]
+   ],
+   "por": "abertura na quinta: cabecalho da lista de fevereiro de 2026 (copia do Internet Archive, https://web.archive.org/web/20260219073637/https://registro.br/dominio/lista-processo-liberacao.txt): periodo de 2026-02-12T15:00:00-03:00 a 2026-02-19T15:00:00-03:00, gerada na terca 10/02 as 10h00m09, dois dias antes, como nas outras quatro quintas (limitacao L7, docs/limitacoes-registrobr.md)"
+  }
+ },
+ "momentos": {
+  "outubro_15h_em_ponto_ja_fechou": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T14:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T14:41:00-03:00"},
+   "instante": "2026-10-21T15:00:00-03:00",
+   "fase": "fechada",
+   "etapa": "assentando",
+   "alvo": "seguinte",
+   "virada": "2026-10-23T15:00:00-03:00",
+   "texto_defasado": true,
+   "leitura_de_antes": true,
+   "a_conferir": false,
+   "por": "a rodada fecha as 15h em ponto: o cabecalho da lista diz 'a 2026-10-21T15:00:00-03:00', e o intervalo e semiaberto; o build das 14h41 tem leituras de antes do fechamento e texto da rodada aberta"
+  },
+  "outubro_1ms_antes_das_15h": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T14:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T14:41:00-03:00"},
+   "instante": "2026-10-21T14:59:59.999-03:00",
+   "fase": "aberta",
+   "etapa": "ultimas_horas",
+   "alvo": "rodada",
+   "virada": "2026-10-21T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "a rodada fecha as 15h em ponto: o cabecalho da lista diz 'a 2026-10-21T15:00:00-03:00', e o intervalo e semiaberto"
+  },
+  "outubro_1ms_depois_das_15h": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T14:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T14:41:00-03:00"},
+   "instante": "2026-10-21T15:00:00.001-03:00",
+   "fase": "fechada",
+   "etapa": "assentando",
+   "alvo": "seguinte",
+   "virada": "2026-10-23T15:00:00-03:00",
+   "texto_defasado": true,
+   "leitura_de_antes": true,
+   "a_conferir": false,
+   "por": "a rodada fecha as 15h em ponto: o cabecalho da lista diz 'a 2026-10-21T15:00:00-03:00', e o intervalo e semiaberto"
+  },
+  "outubro_lista_vista_as_9h59": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-12T10:00:06-03:00"},
+   "instante": "2026-10-12T09:59:59.999-03:00",
+   "fase": "lista",
+   "etapa": "lista",
+   "alvo": "rodada",
+   "virada": "2026-10-14T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": true,
+   "por": "o instantaneo ja tem a lista de outubro: antes da abertura e a fase da lista mesmo com o relogio antes das 10h (relogio atrasado de quem olha)"
+  },
+  "setembro_entre_as_9h59_do_dia_da_lista": {
+   "linha": "setembro_2026",
+   "instante": "2026-10-12T09:59:59.999-03:00",
+   "fase": "fechada",
+   "etapa": "entre",
+   "alvo": "seguinte",
+   "virada": "2026-10-12T10:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "a lista sai as 10h (L7): ate 9h59 o arquivo oficial ainda e o de setembro"
+  },
+  "setembro_lista_seguinte_as_10h": {
+   "linha": "setembro_2026",
+   "instante": "2026-10-12T10:00:00-03:00",
+   "fase": "fechada",
+   "etapa": "lista_seguinte",
+   "alvo": "seguinte",
+   "virada": "2026-10-14T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "a lista sai as 10h (L7): a partir dai a de outubro ja deve ter saido e o instantaneo de setembro esta velho"
+  },
+  "setembro_vencida_na_abertura_seguinte": {
+   "linha": "setembro_2026",
+   "instante": "2026-10-14T15:00:00-03:00",
+   "fase": "fechada",
+   "etapa": "vencida",
+   "alvo": "seguinte",
+   "virada": null,
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "a rodada seguinte abriu (14/10 15h, regra e proclib-schedule.json): o instantaneo de setembro esta parado"
+  },
+  "outubro_aberta_sem_leituras": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-14T15:30:00-03:00"},
+   "instante": null,
+   "fase": "aberta",
+   "etapa": "aberta",
+   "alvo": "rodada",
+   "virada": "2026-10-19T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": true,
+   "por": "a varredura nao consulta antes da abertura e a primeira leitura chega na execucao seguinte (varrer.py, antes_da_abertura): ate la, a conferir"
+  },
+  "outubro_fim_48h_antes": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T14:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T14:41:00-03:00"},
+   "instante": "2026-10-19T15:00:00-03:00",
+   "fase": "aberta",
+   "etapa": "fim",
+   "alvo": "rodada",
+   "virada": "2026-10-20T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "48 h antes do fechamento o prazo vira noticia (HORAS_DE_AVISO do lista/fase.js)"
+  },
+  "outubro_ultimas_horas_24h_antes": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T14:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T14:41:00-03:00"},
+   "instante": "2026-10-20T15:00:00-03:00",
+   "fase": "aberta",
+   "etapa": "ultimas_horas",
+   "alvo": "rodada",
+   "virada": "2026-10-21T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "24 h antes do fechamento comecam as ultimas horas (o rotulo 'Ultimas horas' do lista/fase.js e a reta final do relogio)"
+  },
+  "outubro_entre_48h_depois": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T14:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T14:41:00-03:00"},
+   "instante": "2026-10-23T15:00:00-03:00",
+   "fase": "fechada",
+   "etapa": "entre",
+   "alvo": "seguinte",
+   "virada": "2026-11-09T10:00:00-03:00",
+   "texto_defasado": true,
+   "leitura_de_antes": true,
+   "a_conferir": false,
+   "por": "48 h depois do fechamento o resultado ja assentou (lista/fase.js, assentando); a seguinte pela regra"
+  },
+  "outubro_leitura_depois_do_fechamento": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T17:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T17:41:00-03:00"},
+   "instante": null,
+   "fase": "fechada",
+   "etapa": "assentando",
+   "alvo": "seguinte",
+   "virada": "2026-10-23T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "o build depois do fechamento com leitura de depois dele ja diz o resultado"
+  },
+  "outubro_leitura_de_antes_num_build_de_depois": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T17:41:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T14:41:00-03:00"},
+   "instante": null,
+   "fase": "fechada",
+   "etapa": "assentando",
+   "alvo": "seguinte",
+   "virada": "2026-10-23T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": true,
+   "a_conferir": false,
+   "por": "build depois do fechamento cuja varredura nao rodou: o texto ja e da rodada fechada, mas a ultima leitura e de antes do fechamento"
+  },
+  "outubro_lista_vista_com_a_rodada_aberta": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-12T10:00:06-03:00"},
+   "instante": "2026-10-14T15:00:00-03:00",
+   "fase": "aberta",
+   "etapa": "aberta",
+   "alvo": "rodada",
+   "virada": "2026-10-19T15:00:00-03:00",
+   "texto_defasado": true,
+   "leitura_de_antes": false,
+   "a_conferir": true,
+   "por": "pagina feita no dia da lista e vista na abertura: o texto do build e da fase da lista, e sem leitura ainda e a conferir"
+  },
+  "fevereiro_quarta_da_regra_ainda_e_lista": {
+   "linha": "fevereiro_2026_quinta",
+   "instante": "2026-02-11T15:00:00-03:00",
+   "fase": "lista",
+   "etapa": "lista",
+   "alvo": "rodada",
+   "virada": "2026-02-12T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": true,
+   "por": "abertura na quinta 12/02/2026 (cabecalho da lista): na quarta da regra, as 15h, a rodada ainda nao abriu"
+  },
+  "janeiro_seguinte_oficial_na_quarta_da_regra": {
+   "linha": "janeiro_2026_seguinte_oficial",
+   "instante": "2026-02-11T15:00:00-03:00",
+   "fase": "fechada",
+   "etapa": "lista_seguinte",
+   "alvo": "seguinte",
+   "virada": "2026-02-12T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "com a abertura oficial da seguinte (12/02/2026), a quarta da regra ainda e antes dela; pela regra a pagina ja se diria parada"
+  },
+  "janeiro_seguinte_pela_regra_na_quarta": {
+   "linha": "janeiro_2026_seguinte_oficial",
+   "entrada": {"oficial": null},
+   "instante": "2026-02-11T15:00:00-03:00",
+   "fase": "fechada",
+   "etapa": "vencida",
+   "alvo": "seguinte",
+   "virada": null,
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "a mesma linha sem o calendario oficial: a seguinte sai da regra (11/02) e a quarta 15h ja e depois da abertura dela"
+  },
+  "dezembro_entre_na_virada_do_ano": {
+   "linha": "dezembro_2025",
+   "instante": "2026-01-01T00:00:00-03:00",
+   "fase": "fechada",
+   "etapa": "entre",
+   "alvo": "seguinte",
+   "virada": "2026-01-12T10:00:00-03:00",
+   "texto_defasado": true,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "dezembro para janeiro: a seguinte e a de 14/01/2026 (cabecalho da lista de janeiro)"
+  },
+  "outubro_leitura_as_15h_em_ponto_ja_e_de_depois": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T15:00:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T15:00:00-03:00"},
+   "instante": "2026-10-21T15:00:00.001-03:00",
+   "fase": "fechada",
+   "etapa": "assentando",
+   "alvo": "seguinte",
+   "virada": "2026-10-23T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": false,
+   "a_conferir": false,
+   "por": "semiaberto tambem na leitura: uma leitura as 15:00:00 do fechamento ja e da rodada fechada, e o build desse instante ja e da fase fechada"
+  },
+  "outubro_leitura_1ms_antes_das_15h_e_de_antes": {
+   "linha": "outubro_2026",
+   "entrada": {"gerado": "2026-10-21T15:00:00-03:00", "tem_leituras": true, "ultima_leitura": "2026-10-21T14:59:59.999-03:00"},
+   "instante": null,
+   "fase": "fechada",
+   "etapa": "assentando",
+   "alvo": "seguinte",
+   "virada": "2026-10-23T15:00:00-03:00",
+   "texto_defasado": false,
+   "leitura_de_antes": true,
+   "a_conferir": false,
+   "por": "build no instante do fechamento: o texto ja e da fase fechada, mas a ultima leitura e de 1 ms antes dele"
+  }
+ }
+}

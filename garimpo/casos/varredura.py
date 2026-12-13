@@ -209,7 +209,10 @@ class Varredura:
         A contagem maior substitui a do avail e fica anotada no detalhe. O
         que nao muda: os tickets em si (continuam os 10 visiveis) e a
         situacao. Sem contador, sem cota ou depois de um erro, devolve a
-        leitura como veio.
+        leitura como veio. Quem ja tem contagem maior guardada recontou
+        tambem: pular esses congelava o numero com o horario novo da leitura
+        do avail ("lido ha 5 h" com a contagem de dias atras, visto em
+        20/10/2026), pior que gastar a cota.
         """
         if (not leitura.cortado or self._contador is None or self._rdap_fora
                 or self._recontagens >= self.LIMITE_RECONTAGENS):
@@ -229,6 +232,22 @@ class Varredura:
         self._relatar(f"{dominio}: {leitura.candidatos} no avail, {total} no RDAP")
         detalhe = "; ".join(x for x in (leitura.detalhe, f"rdap={total}") if x)
         return replace(leitura, candidatos=total, detalhe=detalhe)
+
+    @staticmethod
+    def _manter_a_maior(antes, leitura: Leitura) -> Leitura:
+        """
+        Dentro da rodada a contagem so cresce (candidatura nao se cancela,
+        S3). Um avail cortado em 10 por cima de uma contagem maior que o RDAP
+        ja deu e a mesma leitura cortada, nao menos gente: sem isto uma releitura
+        que nao reconta apagava as recontagens (visto em 20/10/2026,
+        leiloes que ao vivo tinham 17, 18 e 28 voltaram a "10").
+        """
+        if (antes is None or not leitura.cortado
+                or antes.situacao is not leitura.situacao
+                or not antes.candidatos or antes.candidatos <= leitura.candidatos):
+            return leitura
+        detalhe = "; ".join(x for x in (leitura.detalhe, f"rdap={antes.candidatos}") if x)
+        return replace(leitura, candidatos=antes.candidatos, detalhe=detalhe)
 
     def _processar(self, dominio: str) -> None:
         antes = self._repo.um(dominio)
@@ -269,6 +288,7 @@ class Varredura:
 
         self._erros_seguidos = 0
         leitura = self._recontar(dominio, leitura)
+        leitura = self._manter_a_maior(antes, leitura)
         self._repo.gravar_leitura(dominio, leitura)
 
         if situacao_antes and situacao_antes is not leitura.situacao:

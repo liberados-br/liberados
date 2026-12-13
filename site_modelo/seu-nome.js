@@ -7,8 +7,9 @@
  * ficha.js): RDAP do Registro.br consultado do navegador de quem olha, o
  * indice das listas guardadas e o do Internet Archive. Um cartao por nome.
  *
- * Ritmo: uma consulta por vez, PAUSA entre elas (a mesma da ficha, 2,5 s),
- * e para tudo se o Registro.br pedir para esperar (Disputa.bloqueado).
+ * Ritmo: o da fila unica do rdap.js (uma consulta por vez no site inteiro,
+ * 2,5 s entre elas), e para tudo se o Registro.br pedir para esperar
+ * (Rdap.bloqueado).
  *
  * Nada e guardado: nem localStorage, nem servidor. O nome digitado fica so
  * no endereco (?n=), para a pessoa refazer a consulta ou guardar o link.
@@ -19,21 +20,19 @@
   'use strict';
 
   const MAXIMO = 3;
-  const PAUSA = 2500;
   // "Maria da Silva": o sobrenome e o ultimo nome que nao e particula
   const PARTICULAS = new Set(['da', 'das', 'de', 'di', 'do', 'dos', 'du', 'e', 'y']);
   // "Joao Silva Filho": o sufixo no fim nao e o sobrenome; com dois nomes so
   // ("Carlos Neto") ele continua valendo como sobrenome
   const SUFIXOS = new Set(['filho', 'filha', 'junior', 'jr', 'neto', 'neta', 'sobrinho', 'sobrinha', 'segundo']);
 
-  const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   /**
    * Os .com.br a conferir, do mais pessoal ao mais disputado. Pura, sem DOM:
    * o teste roda no node. Rotulo de 2 a 26 caracteres, nao so numeros
-   * (a regra do .br, a mesma de foraDaRegra em ficha.js).
+   * (a regra do .br, a mesma de Rdap.foraDaRegra, em rdap.js).
    */
   function candidatos(texto) {
     const limpo = String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -51,13 +50,12 @@
   }
 
   /**
-   * Confere os nomes um por vez, com PAUSA entre um e outro. `conferir`
+   * Confere os nomes um por vez (a pausa e a da fila do rdap.js). `conferir`
    * recebe (nome, indice); `vigente` diz se a pessoa nao pediu outra busca no
    * meio; `aoErro` devolve false para parar (bloqueio do Registro.br).
    */
   async function conferirTodos(nomes, { conferir, vigente = () => true, aoErro = () => true }) {
     for (let i = 0; i < nomes.length; i += 1) {
-      if (i > 0) await esperar(PAUSA);
       if (!vigente()) return;
       try {
         await conferir(nomes[i], i);
@@ -67,7 +65,7 @@
     }
   }
 
-  window.SeuNome = { candidatos, conferirTodos, MAXIMO, PAUSA };
+  window.SeuNome = { candidatos, conferirTodos, MAXIMO };
 
   // ------------------------------------------------------------ pagina
 
@@ -94,11 +92,15 @@
     nota.timer = setTimeout(() => { nota.textContent = ''; }, 2500);
   }
 
+  // nas paginas em ingles e espanhol o texto compartilhado passa pelo
+  // dicionario (site_modelo/traducao.js) e o link e o da pagina no idioma
+  const tr = (t) => (window.Traducao && window.Traducao.texto(t)) || t;
+
   async function compartilhar(botao, texto) {
-    const url = `${location.origin}/seu-nome/`;
+    const url = `${location.origin}${location.pathname}`;
     try {
       if (deToque && navigator.share) {
-        await navigator.share({ title: 'Seu nome .com.br está livre?', text: texto, url });
+        await navigator.share({ title: tr('Seu nome .com.br está livre?'), text: texto, url });
         return;
       }
       await navigator.clipboard.writeText(`${texto} ${url}`);
@@ -128,7 +130,7 @@
     botao.textContent = 'Compartilhar';
     const situacao = titulo.textContent.replace(/\s+/g, ' ').trim();
     botao.addEventListener('click', () => compartilhar(botao,
-      `${situacao}. E o seu nome .com.br, está livre?`));
+      `${situacao}. ${tr('E o seu nome .com.br, está livre?')}`));
     acoes.append(botao);
   }
 
@@ -164,7 +166,7 @@
       },
       vigente: () => minha === rodada,
       aoErro: (e, i) => {
-        const bloqueado = Boolean(window.Disputa && window.Disputa.bloqueado && window.Disputa.bloqueado());
+        const bloqueado = Boolean(window.Rdap && window.Rdap.bloqueado && window.Rdap.bloqueado());
         alvos[i].innerHTML = `<p class="ficha-erro">${bloqueado ? esc(e.message)
           : `Não deu para consultar <code>${esc(nomes[i])}</code> agora: ${esc(e.message)}.`}</p>`;
         if (bloqueado) {

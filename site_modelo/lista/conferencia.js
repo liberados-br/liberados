@@ -1,10 +1,11 @@
 // A conferencia ao vivo no RDAP e o conferido guardado no aparelho.
 import { REVER_MINUTOS, fotografia, garantirLinha, notificar, registrarMudanca, rotuloSituacao, textoDaMudanca } from './acompanhados.js';
-import { $, C, D, EL, FILTROS, N, SS, VF, estado } from './estado.js';
+import { FILTROS } from './cartoes.js';
+import { $, C, D, EL, N, SS, VF, estado } from './estado.js';
 import { aplicar } from './filtros.js';
 import { pintarContagens, visiveis } from './painel.js';
 import { pintarTabela } from './tabela.js';
-import { agoraSeg } from './util.js';
+import { agoraSeg, tr } from './util.js';
 
 // ------------------------------------------------------------- conferencia
 
@@ -23,87 +24,46 @@ import { agoraSeg } from './util.js';
  *   e CPF parcial de quem se candidatou. A contagem sai de `publicIds`.
  * - Uma consulta por vez, com pausa, e a fila para no primeiro erro. O
  *   limite do Registro.br e por IP e nao tem numero oficial; o que circula
- *   em fonte de terceiros e ~30 consultas a cada 5 minutos.
+ *   em fonte de terceiros e ~30 consultas a cada 5 minutos. A vez e a pausa
+ *   (2,5 s) sao as da fila unica do rdap.js, a mesma da ficha e do painel:
+ *   esta fila so decide o que conferir e quando parar.
  *
- * O cabecalho `Nicbr-Resource` (exposto pelo CORS) separa liberacao,
- * leilao e nome travado. Mapeamento conferido em 10/09/2026 contra o endpoint de
- * disponibilidade, nome a nome.
- *
- * A consulta em si e window.Disputa.consultar (disputa.js, carregado antes
- * deste arquivo): um 429 ali bloqueia consultas novas por 5 min, cota
- * compartilhada com "quem disputa" e a ficha. Sem isto, o botao
- * "conferir" deixaria tentar de novo na hora, e cada toque so empurraria
- * o bloqueio do Registro.br para mais tarde.
+ * A consulta e a leitura sao window.Rdap.estado (rdap.js, carregado
+ * antes deste arquivo): a mesma leitura da ficha e do painel de quem
+ * disputa. O nome de cada situacao na lista foi conferido em 10/09/2026
+ * contra o endpoint de disponibilidade, nome a nome. Um 429 ali bloqueia
+ * consultas novas por 5 min, cota compartilhada com "quem disputa" e a
+ * ficha. Sem isto, o botao "conferir" deixaria tentar de novo na hora, e
+ * cada toque so empurraria o bloqueio do Registro.br para mais tarde.
  */
-const PAUSA_RDAP = 2500;          // ms entre consultas
 // Teto da conferencia que roda sozinha ao abrir, SOMANDO acompanhados e
 // joias: o limite do Registro.br e por IP, e vale para o total.
 const AUTOMATICAS = 20;
 
 const fila = { itens: [], rodando: false, parada: false };
 
-function esperar(ms) {
-  return new Promise((pronto) => setTimeout(pronto, ms));
-}
-
-let reativarConferirAgendado = false;
+// dominio -> ate quando (ms) a conferencia automatica o pula: o agendado ate a
+// abertura da rodada, o de resposta que a leitura nao conhece por uma hora
+const adiados = new Map();
 /**
  * Sem isto, o botao "conferir" ficaria desabilitado para sempre depois do
  * bloqueio de 5 min: nada mais repinta a tabela enquanto a pessoa nao troca
  * de filtro ou de pagina. Chamado do proprio render do botao (botaoConferir),
- * deduplicado por `reativarConferirAgendado` para nao empilhar um setTimeout
- * por linha da tabela.
+ * uma vez por linha: Rdap.quandoLiberar roda pintarTabela uma vez so.
  */
 function agendarReativacaoConferir() {
-  if (reativarConferirAgendado || !window.Disputa || !window.Disputa.bloqueado || !window.Disputa.bloqueado()) return;
-  reativarConferirAgendado = true;
-  setTimeout(() => {
-    reativarConferirAgendado = false;
-    pintarTabela();
-  }, window.Disputa.restanteBloqueio() + 200);
+  if (window.Rdap && window.Rdap.quandoLiberar) window.Rdap.quandoLiberar(pintarTabela);
 }
 
-async function consultarRdap(dominio) {
-  const r = await window.Disputa.consultar('domain/' + encodeURIComponent(dominio));
-  // 404 no RDAP e resposta, nao erro: o nome nao existe no cadastro
-  if (r.status === 404) return { situacao: 'LIVRE', candidatos: 0 };
-
-  const recurso = r.recurso;
-  const corpo = r.json;
-  const tickets = (corpo.publicIds || [])
-    .filter((p) => p && p.type === 'ticket').length;
-
-  // Leilao aberto (`-running`) ou com a rodada ja fechada e ofertas ate o dia
-  // seguinte (`-closed;date=<fim da rodada>`, visto em 16/09/2026).
-  if (recurso.startsWith('competitive-release-process-')) {
-    return { situacao: 'COMPETITIVO', candidatos: tickets };
-  }
-  // Nome que travou: status 5 do ISAVAIL. O RDAP responde 200 com um objeto
-  // `domain` vazio (sem status, eventos nem tickets), que sem este teste
-  // cairia em REGISTRADO (medido em 16/09/2026, limitacao S12).
-  if (recurso.startsWith('release-process-waiting')) {
-    return { situacao: 'AGUARDANDO_LIBERACAO', candidatos: 0 };
-  }
-  if (recurso.startsWith('release-process-running')) {
-    return {
-      situacao: tickets ? 'LIBERACAO_DISPUTADA' : 'LIBERACAO_LIVRE',
-      candidatos: tickets,
-    };
-  }
-  if (corpo.objectClassName === 'domain') {
-    return { situacao: 'REGISTRADO', candidatos: 0 };
-  }
-  throw new Error('resposta em formato inesperado');
-}
-
-function aplicarAoVivo(it, resposta) {
-  const indice = estado.dados.status.indexOf(resposta.situacao);
+/** A leitura do RDAP (Rdap.ler) na linha da lista: so o nome da situacao e os candidatos. */
+function aplicarAoVivo(it, leitura) {
+  const indice = estado.dados.status.indexOf(leitura.situacao);
   if (indice >= 0) it[SS] = indice;
-  it[C] = resposta.candidatos;
+  it[C] = leitura.candidatos;
   it[VF] = agoraSeg();
   estado.aoVivo.add(it[D]);
   estado.doNavegador.delete(it[D]);
-  estado.conferidos.set(it[D], { s: resposta.situacao, c: resposta.candidatos, t: it[VF] });
+  estado.conferidos.set(it[D], { s: leitura.situacao, c: leitura.candidatos, t: it[VF] });
   gravarConferidos();
 }
 
@@ -127,10 +87,10 @@ function anotarMudanca(it, antes, naLista) {
   const fora = !teste(it);
   if (!texto && !fora) return null;
   let marcador;
-  if (antes.s && antes.s !== depois.s) marcador = `mudou: era ${rotuloSituacao(antes.s)}`;
-  else if (texto) marcador = `mudou: candidatos de ${antes.c} para ${depois.c}`;
-  else marcador = 'mudou';
-  if (fora) marcador += ' · já não pertence a esta lista';
+  if (antes.s && antes.s !== depois.s) marcador = tr(`mudou: era ${rotuloSituacao(antes.s)}`);
+  else if (texto) marcador = tr(`mudou: candidatos de ${antes.c} para ${depois.c}`);
+  else marcador = tr('mudou');
+  if (fora) marcador += ` · ${tr('já não pertence a esta lista')}`;
   estado.retidos.set(it[D], { texto: marcador, fora });
   return texto;
 }
@@ -155,6 +115,9 @@ async function processarFila() {
   let feitos = 0;
   let comparados = 0;        // ja tinham situacao antes: da para dizer se mudou
   const mudados = [];
+  let agendado = null;       // a rodada ainda nao abriu: nao ha o que conferir
+  const naoLidos = [];       // resposta que a leitura nao conhece: a linha fica como estava
+  let codigoNaoLido = null;  // o codigo da ultima resposta nao lida
 
   while (fila.itens.length && !fila.parada) {
     const it = fila.itens.shift();
@@ -166,44 +129,80 @@ async function processarFila() {
     try {
       const antes = fotografia(it);
       const naLista = estado.atual.includes(it);
-      aplicarAoVivo(it, await consultarRdap(it[D]));
-      feitos++;
-      if (antes.s) comparados++;
-      const texto = anotarMudanca(it, antes, naLista);
-      if (texto) mudados.push(texto);
-      if (estado.acompanhados.has(it[D])) {
-        const mudou = registrarMudanca(it);
-        // com a pagina na frente, o quadro de mudancas ja basta
-        if (mudou && document.visibilityState === 'hidden') notificar(it[D], mudou);
+      const leitura = await window.Rdap.estado(it[D]);
+      if (leitura.tipo === 'agendado') {
+        // o nome fica como estava. A segunda resposta igual diz que e a lista
+        // inteira que espera a abertura: da fila so segue quem pode nao ser
+        // dela (acompanhado, ou de uma lista compartilhada)
+        if (agendado) fila.itens = fila.itens.filter((x) => estado.acompanhados.has(x[D]) || estado.lista.has(x[D]));
+        agendado = { abre: leitura.abre, nome: it[D] };
+        // ate a abertura a resposta e a mesma: a conferencia automatica nao gasta consulta com ele
+        adiados.set(it[D], leitura.abre ? leitura.abre.getTime() : Date.now() + 3600000);
+      } else if (leitura.tipo === 'desconhecido') {
+        // nem a situacao nem a hora da leitura mudam: gravar aqui diria
+        // "conferido agora" de um nome que ninguem soube ler. A segunda
+        // resposta com o mesmo codigo diz que nao e so este nome (um codigo
+        // novo vale para a lista inteira): como no agendado, da fila so
+        // segue quem pode nao ser dela, para nao gastar a cota do IP
+        if (codigoNaoLido === leitura.codigo) fila.itens = fila.itens.filter((x) => estado.acompanhados.has(x[D]) || estado.lista.has(x[D]));
+        codigoNaoLido = leitura.codigo;
+        naoLidos.push(it[D]);
+        adiados.set(it[D], Date.now() + 3600000);
+      } else {
+        aplicarAoVivo(it, leitura);
+        feitos++;
+        if (antes.s) comparados++;
+        const texto = anotarMudanca(it, antes, naLista);
+        if (texto) mudados.push(texto);
+        if (estado.acompanhados.has(it[D])) {
+          const mudou = registrarMudanca(it);
+          // com a pagina na frente, o quadro de mudancas ja basta
+          if (mudou && document.visibilityState === 'hidden') notificar(it[D], mudou);
+        }
       }
     } catch (e) {
       fila.parada = true;
       fila.itens = [];
       // depois de um 429, e.message ja e a mensagem padrao do bloqueio
       // ("tente de novo em N min."); o prefixo generico so duplicaria
-      avisar(window.Disputa && window.Disputa.bloqueado && window.Disputa.bloqueado()
-        ? `${e.message} O resto da tabela continua com a idade que cada linha mostra.`
-        : `A conferência parou: ${e.message}. O resto da tabela continua `
-          + 'com a idade que cada linha mostra.');
+      avisar(window.Rdap && window.Rdap.bloqueado && window.Rdap.bloqueado()
+        ? `${tr(e.message)} ${tr('O resto da tabela continua com a idade que cada linha mostra.')}`
+        : `${tr(`A conferência parou: ${e.message}.`)} ${tr('O resto da tabela continua com a idade que cada linha mostra.')}`);
     }
     estado.conferindo = null;
     pintarContagens();
     aplicar({ manterOrdem: true });
-
-    if (fila.itens.length && !fila.parada) await esperar(PAUSA_RDAP);
   }
 
-  if (!fila.parada && feitos) {
+  // dito junto do resto: a linha de status e uma so
+  const semLeitura = naoLidos.length
+    ? ' ' + tr(`O Registro.br respondeu de um jeito que o Liberados ainda não lê para ${naoLidos.slice(0, 3).join(', ')}`
+      + `${naoLidos.length > 3 ? ` e mais ${naoLidos.length - 3}` : ''}: `
+      + `${naoLidos.length === 1 ? 'a linha ficou' : 'as linhas ficaram'} como estava${naoLidos.length === 1 ? '' : 'm'}.`)
+    : '';
+  if (agendado && !fila.parada) {
+    const { abre } = agendado;
+    const quando = abre
+      ? ` em ${abre.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}, horário de Brasília`
+      : ' com a rodada';
+    const jaPassou = abre && abre <= Date.now();
+    avisar(tr(`O Registro.br confirma ${agendado.nome} na lista, e as candidaturas abrem${jaPassou ? ' a qualquer momento' : quando}.`)
+      + ' ' + tr('Até lá ninguém pede: a conferência de quem pediu começa com a rodada.')
+      + (feitos ? ` ${tr(`${feitos === 1 ? '1 outro nome foi conferido' : `${feitos} outros nomes foram conferidos`} agora.`)}` : '')
+      + (mudados.length ? ` ${tr('Mudou:')} ${mudados.slice(0, 3).join('; ')}.` : '') + semLeitura);
+  } else if (!fila.parada && !feitos && semLeitura) {
+    avisar(semLeitura.trim());
+  } else if (!fila.parada && feitos) {
     const quantos = feitos === 1 ? '1 nome conferido' : `${feitos} nomes conferidos`;
-    let msg = `${quantos} agora, direto no Registro.br, do seu navegador.`;
+    let msg = tr(`${quantos} agora, direto no Registro.br, do seu navegador.`);
     if (mudados.length) {
-      const mais = mudados.length > 3 ? `; e mais ${mudados.length - 3}` : '';
-      msg += ` Mudou: ${mudados.slice(0, 3).join('; ')}${mais}. Quem saiu da lista `
-           + 'fica marcado nela até você trocar de filtro.';
+      const mais = mudados.length > 3 ? `; ${tr(`e mais ${mudados.length - 3}`)}` : '';
+      msg += ` ${tr('Mudou:')} ${mudados.slice(0, 3).join('; ')}${mais}. `
+           + tr('Quem saiu da lista fica marcado nela até você trocar de filtro.');
     } else if (comparados === feitos) {
-      msg += ' Nada mudou.';
+      msg += ` ${tr('Nada mudou.')}`;
     }
-    avisar(msg);
+    avisar(msg + semLeitura);
   }
   fila.rodando = false;
 }
@@ -215,6 +214,16 @@ async function processarFila() {
  */
 function recenteConferido(it) {
   return Boolean(it[VF]) && agoraSeg() - it[VF] < REVER_MINUTOS * 60;
+}
+
+/**
+ * O nome respondeu "agendado" e a abertura ainda nao chegou, ou respondeu de
+ * um jeito que a leitura nao conhece ha menos de uma hora: a resposta seria a
+ * mesma, e a conferencia automatica (ao abrir e a cada REVER_MINUTOS) nao
+ * gasta consulta com ele. O clique em "conferir" consulta assim mesmo.
+ */
+function aindaAdiado(it) {
+  return (adiados.get(it[D]) || 0) > Date.now();
 }
 
 /**
@@ -233,8 +242,8 @@ function conferirAoAbrir() {
   const acomp = [...estado.acompanhados.entries()]
     .sort((a, b) => (a[1].t || 0) - (b[1].t || 0))
     .map(([dominio]) => garantirLinha(dominio))
-    .filter((it) => !recenteConferido(it));
-  const joias = visiveis().filter(FILTROS.joias).filter((it) => !recenteConferido(it)).sort((a, b) => b[N] - a[N]);
+    .filter((it) => !recenteConferido(it) && !aindaAdiado(it));
+  const joias = visiveis().filter(FILTROS.joias).filter((it) => !recenteConferido(it) && !aindaAdiado(it)).sort((a, b) => b[N] - a[N]);
   // quem abriu uma lista compartilhada quer os numeros dela, frescos
   const compartilhada = estado.filtro === 'lista' ? [...estado.lista].map(garantirLinha) : [];
   const lista = [...new Set([...compartilhada, ...acomp, ...joias])].slice(0, AUTOMATICAS);
@@ -297,19 +306,16 @@ function restaurarConferido(it) {
 }
 
 export {
-  PAUSA_RDAP,
   AUTOMATICAS,
   fila,
-  esperar,
-  reativarConferirAgendado,
   agendarReativacaoConferir,
-  consultarRdap,
   aplicarAoVivo,
   anotarMudanca,
   avisar,
   enfileirar,
   processarFila,
   recenteConferido,
+  aindaAdiado,
   conferirAoAbrir,
   CHAVE_CONFERIDOS,
   VALIDADE_CONFERIDO,

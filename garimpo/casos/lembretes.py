@@ -13,6 +13,10 @@ entao um arquivo por nome em leilao, gerado junto com o dados.json.
 DETERMINISTICO (DTSTAMP = o proprio fim): o conteudo so muda quando o prazo
 muda.
 
+E o FIM DA RODADA ABERTA, em lembretes/fechamento/AAAA-MM-DD.ics (o dia do
+fim): o "lembrar do fim da rodada" da pagina inicial, que sem ele so tinha
+o .ics montado no navegador.
+
 Tambem um arquivo por RODADA FUTURA, em lembretes/rodadas/:
 o dia em que a lista sai e a hora em que a rodada abre. E o que a pagina
 inicial oferece entre rodadas e o que a ficha "quando esse dominio volta?"
@@ -91,8 +95,10 @@ def ics(dominio: str, fim: datetime) -> str:
         "O Registro.br não avisa quando cobrem o seu lance.",
         "Oferta é vinculante: pagar em até 15 dias.",
     ))
+    # o PRODID diz quem gerou e pode mudar; o UID nao: o calendario casa o
+    # evento ja importado pelo UID, e um sufixo novo o duplicaria
     linhas = [
-        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//garimpo-br//leilao//PT",
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Liberados//leilao//PT",
         "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
         f"UID:leilao-{dominio}-{_utc(fim)}@garimpo-br",
         f"DTSTAMP:{_utc(fim)}",
@@ -136,8 +142,9 @@ def ics_da_rodada(abre: datetime) -> str:
     dia = lista.strftime("%Y%m%d")
     dia_seguinte = (lista + timedelta(days=1)).strftime("%Y%m%d")
     carimbo = _utc(abre)
+    # UID com o sufixo antigo de proposito, como em ics()
     linhas = [
-        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//liberado//rodada//PT",
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Liberados//rodada//PT",
         "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
         "BEGIN:VEVENT",
         f"UID:lista-{abre.date().isoformat()}@liberado",
@@ -181,3 +188,54 @@ def escrever_rodadas(diretorio: str, aberturas) -> int:
             f.write(ics_da_rodada(abre))
         total += 1
     return total
+
+
+def ics_do_fechamento(fecha: datetime) -> str:
+    """
+    A meia hora final da rodada, com alarme. O mesmo evento que o
+    lista/fase.js monta no navegador: UID igual (fim-rodada-<dia em UTC>),
+    entao importar os dois nao duplica.
+    """
+    brasilia = fecha.astimezone(calendario.BRASILIA)
+    hora = f"{brasilia.hour}h{brasilia.minute:02d}" if brasilia.minute else f"{brasilia.hour}h"
+    linhas = [
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Liberados//rodada//PT",
+        "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
+        f"UID:fim-rodada-{fecha.astimezone(timezone.utc).date().isoformat()}@liberado",
+        f"DTSTAMP:{_utc(fecha)}",
+        f"DTSTART:{_utc(fecha - timedelta(minutes=MINUTOS_ANTES))}", f"DTEND:{_utc(fecha)}",
+        "SUMMARY:" + _texto(f"Rodada de liberação fecha hoje às {hora}"),
+        "DESCRIPTION:" + "\\n".join(_texto(t) for t in (
+            "Último dia para se candidatar aos domínios .br da rodada.",
+            "Se só você pedir um nome, ele é seu pela anuidade.",
+            "Candidatura não tem botão de cancelar: escolha antes.")),
+        f"URL:{PROCESSO}",
+        "BEGIN:VALARM", "ACTION:DISPLAY", f"TRIGGER:-PT{AVISO_MINUTOS}M",
+        "DESCRIPTION:" + _texto(f"A rodada de liberação fecha às {hora}"),
+        "END:VALARM", "END:VEVENT", "END:VCALENDAR",
+    ]
+    return "\r\n".join(_dobrar(l) for l in linhas) + "\r\n"
+
+
+def escrever_fechamento(diretorio: str, fim_da_rodada: str | None,
+                        agora: datetime | None = None) -> int:
+    """
+    lembretes/fechamento/<dia do fim>.ics enquanto o fim da rodada esta pela
+    frente; depois, a pasta some (evento morto nao e servido). Chamar DEPOIS
+    de escrever(), que apaga a pasta lembretes/ inteira.
+    """
+    pasta = os.path.join(diretorio, "fechamento")
+    shutil.rmtree(pasta, ignore_errors=True)
+    try:
+        fecha = datetime.fromisoformat(fim_da_rodada or "")
+    except ValueError:
+        return 0
+    if fecha.tzinfo is None:
+        fecha = fecha.replace(tzinfo=calendario.BRASILIA)
+    if fecha <= (agora or datetime.now(timezone.utc)):
+        return 0
+    os.makedirs(pasta, exist_ok=True)
+    dia = fecha.astimezone(calendario.BRASILIA).date().isoformat()
+    with open(os.path.join(pasta, f"{dia}.ics"), "w", encoding="utf-8", newline="") as f:
+        f.write(ics_do_fechamento(fecha))
+    return 1

@@ -53,6 +53,14 @@ ORIGENS = {"liberacao": ("liberacao.txt",),
 
 FASES = ("rodada", "elegivel", "leilao")
 MINIMO = 2
+# so a resposta do processo de liberacao conta candidato da rodada (status 5,
+# 6, 7 e 9 do ISAVAIL). Medido de 16/09 a 03/10/2026, com o instantaneo ainda
+# na janela da rodada fechada: o nome que ninguem levou volta a status 0 e
+# depois a status 1 (pedido de registro comum pendente), e o avail lista esses
+# pedidos como tickets, 2 ou 3 por nome. Nao sao candidatos da rodada; o
+# COMPETITIVO segue contando depois do fim, porque o leilao fecha depois.
+SITUACOES_DA_RODADA = ("LIBERACAO_LIVRE", "LIBERACAO_DISPUTADA",
+                       "AGUARDANDO_LIBERACAO", "COMPETITIVO")
 
 # posicoes dentro de cada item do instantaneo (garimpo/casos/instantaneo.py)
 _I_DOMINIO, _I_SITUACAO, _I_CANDIDATOS, _I_ELEGIVEL, _I_EM_LEILAO = 0, 1, 2, 4, 7
@@ -60,7 +68,7 @@ _I_DOMINIO, _I_SITUACAO, _I_CANDIDATOS, _I_ELEGIVEL, _I_EM_LEILAO = 0, 1, 2, 4, 
 SOBRE = ("Quantos candidatos visiveis cada nome disputado teve em cada rodada de "
          "liberacao, pela varredura do Liberados. Piso: so os nomes conferidos (ver "
          "conferidos), candidato unico nao aparece, e acima de 10 depende da recontagem "
-         "pelo RDAP. Nunca guarda numero de ticket nem quem pediu.")
+         "pelo RDAP. Esta base nao guarda numero de ticket nem quem pediu; isso mora em docs/historico/tickets/.")
 
 
 # ------------------------------------------------------------ listas
@@ -134,6 +142,8 @@ def acumular(base: dict | None, dados: dict) -> dict:
         if n < MINIMO:
             continue
         situacao = status[item[_I_SITUACAO]] if item[_I_SITUACAO] < len(status) else ""
+        if situacao not in SITUACOES_DA_RODADA:
+            continue
         # instantaneo de antes da versao 2 nao tem em_leilao
         em_leilao = len(item) > _I_EM_LEILAO and bool(item[_I_EM_LEILAO])
         f = fase(situacao, bool(item[_I_ELEGIVEL]), em_leilao)

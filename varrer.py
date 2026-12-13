@@ -43,11 +43,12 @@ import dataclasses
 import json
 import os
 import time
+from typing import Callable
 
 import exportar_site
 from garimpo.adaptadores.registrobr import PAUSA_SEGURA
 from garimpo.adaptadores.repositorio import agora
-from garimpo.casos import instantaneo, manutencao, pool, todos
+from garimpo.casos import instantaneo, manutencao, pool, previa, todos
 from garimpo.casos.varredura import Varredura
 from garimpo.contexto import padrao
 from garimpo.dominio import frescor
@@ -115,115 +116,207 @@ def aplicar_leituras_de_casa(ctx, rodada, diga) -> int:
     return repostos
 
 
-def preparar(ctx, nota_minima, teto, links_minimo=None):
-    def diga(msg):
-        print(f"  {msg}", flush=True)
+def _diga(msg):
+    print(f"  {msg}", flush=True)
 
+
+@dataclasses.dataclass
+class Preparo:
+    """
+    O que os passos do `preparar` leem e escrevem, um depois do outro, na
+    ordem de PASSOS. Cada passo recebe o Preparo inteiro e preenche o seu
+    pedaco; a ordem e dado (PASSOS), nao comentario, e os testes a conferem.
+    """
+    ctx: object
+    nota_minima: int
+    teto: int
+    links_minimo: int | None
+    # o relogio das decisoes (fase da rodada, carimbo da importacao), lido
+    # uma vez por quem chama: o preparar e quem vem depois dele concordam
+    instante: int
+    diga: Callable[[str], None] = _diga
+    rodada: object = None
+    anterior: dict | None = None
+    # a lista de leiloes diz quem esta em leilao agora: lida agora ou
+    # reaproveitada do instantaneo da mesma rodada, nunca um "zero" que so
+    # significa "a lista nao pode ser lida"
+    leilao_confiavel: bool = False
+    vocabularios: object = None
+    candidatos: list = dataclasses.field(default_factory=list)
+    resumo: object = None
+    reaproveitados: int = 0
+    viraram: int = 0
+    sairam: int = 0
+
+
+def baixar_rodada(p: Preparo) -> None:
+    """As tres listas oficiais."""
     print("baixando listas oficiais...", flush=True)
-    rodada = ctx.baixar_rodada(diga)
+    p.rodada = p.ctx.baixar_rodada(p.diga)
 
-    # Lido antes do pool.montar: e o
-    # pool que decide o em_leilao de cada Candidato a partir de
-    # `rodada.em_leilao`, e gravar_pool() sobrescreve a coluna do banco
-    # inteira a cada execucao. Se a lista de leiloes veio invalida e isto
-    # nao corrigir `rodada` antes, todo mundo grava em_leilao=0 e
-    # encerrar_leiloes_fora_da_lista() apaga o COMPETITIVO que ja tinha sido
-    # lido -- a run fica verde e publica um site sem nenhum leilao aberto.
-    anterior = instantaneo.ler(ctx.instantaneo)
-    rodada, leilao_reaproveitado = _reaproveitar_leilao(rodada, anterior)
-    if leilao_reaproveitado:
-        diga(f"lista de leiloes invalida: reaproveitando {len(rodada.em_leilao)} "
-             "leiloes do instantaneo anterior (mesma rodada)")
-    elif not rodada.em_leilao_lido:
-        diga("lista de leiloes invalida e sem instantaneo da mesma rodada "
-             "para reaproveitar; seguindo sem dado de leilao")
 
+def reaproveitar_leilao(p: Preparo) -> None:
+    """
+    A lista de leiloes invalida, refeita do instantaneo anterior.
+
+    Antes do montar_pool: e o pool que decide o em_leilao de cada Candidato a
+    partir de `rodada.em_leilao`, e gravar_pool() sobrescreve a coluna do
+    banco inteira a cada execucao. Se a lista de leiloes veio invalida e isto
+    nao corrigir `rodada` antes, todo mundo grava em_leilao=0 e
+    encerrar_leiloes_fora_da_lista() apaga o COMPETITIVO que ja tinha sido
+    lido -- a run fica verde e publica um site sem nenhum leilao aberto.
+    """
+    p.anterior = instantaneo.ler(p.ctx.instantaneo)
+    p.rodada, reaproveitado = _reaproveitar_leilao(p.rodada, p.anterior)
+    if reaproveitado:
+        p.diga(f"lista de leiloes invalida: reaproveitando {len(p.rodada.em_leilao)} "
+               "leiloes do instantaneo anterior (mesma rodada)")
+    elif not p.rodada.em_leilao_lido:
+        p.diga("lista de leiloes invalida e sem instantaneo da mesma rodada "
+               "para reaproveitar; seguindo sem dado de leilao")
+    p.leilao_confiavel = p.rodada.em_leilao_lido or reaproveitado
+
+
+def carregar_vocabularios(p: Preparo) -> None:
     print("carregando dicionarios...", flush=True)
-    vocabularios = ctx.vocabularios.carregar(diga)
+    p.vocabularios = p.ctx.vocabularios.carregar(p.diga)
 
+
+def montar_pool(p: Preparo) -> None:
     print("montando o pool...", flush=True)
-    candidatos, resumo = pool.montar(rodada, vocabularios,
-                                     nota_minima=nota_minima, teto=teto,
-                                     links_minimo=links_minimo)
+    p.candidatos, p.resumo = pool.montar(p.rodada, p.vocabularios,
+                                         nota_minima=p.nota_minima, teto=p.teto,
+                                         links_minimo=p.links_minimo)
 
-    # a rodada inteira, para a busca do site; deterministico, entao so vira
-    # commit quando a lista ou a nota mudam
-    # o sinal do Cloudflare Intel e dado opcional (indice local, fora do publico):
-    # adaptador que nao o conhece so deixa a rodada sem aviso
-    sinais = getattr(ctx.vocabularios, "sinais_ruins", dict)()
-    tamanho = todos.escrever(todos.montar(rodada, vocabularios, sinais=sinais),
-                             os.path.join(ctx.site, "todos.json"))
-    print(f"  todos.json: {rodada.total:,} nomes, {tamanho / 1e6:.1f} MB", flush=True)
-    repo = ctx.repo
-    repo.gravar_pool(candidatos)
-    repo.set_meta("importado_em", agora())
+
+def escrever_todos(p: Preparo) -> None:
+    """
+    A rodada inteira, para a busca do site; deterministico, entao so vira
+    commit quando a lista ou a nota mudam. O sinal do Cloudflare Intel e o
+    .com do mesmo nome no grafo do CommonCrawl sao indices locais: sem eles
+    a rodada sai sem aviso e sem o filtro. A previa do leilao da rodada
+    seguinte e o mesmo campo do dados.json.
+    """
+    sinais = p.ctx.vocabularios.sinais_ruins()
+    com, _ = p.ctx.vocabularios.pontocom()
+    proximo = previa.ler(previa.pasta_padrao(p.ctx.raiz), p.rodada.inicio)
+    tamanho = todos.escrever(todos.montar(p.rodada, p.vocabularios, sinais=sinais,
+                                          previa=proximo, com=com),
+                             os.path.join(p.ctx.site, "todos.json"))
+    print(f"  todos.json: {p.rodada.total:,} nomes, {tamanho / 1e6:.1f} MB", flush=True)
+
+
+def gravar_pool(p: Preparo) -> None:
+    """O pool por cima do banco, e o que a lista diz da rodada no meta."""
+    repo, rodada = p.ctx.repo, p.rodada
+    repo.gravar_pool(p.candidatos)
+    repo.set_meta("importado_em", agora(p.instante))
     repo.set_meta("total_liberacao", rodada.total)
     repo.set_meta("total_elegiveis", len(rodada.elegiveis))
-    # so publica a contagem quando ela vem de dado real: lida agora ou
-    # reaproveitada do instantaneo da mesma rodada, nunca de um "zero" que
-    # so significa "a lista de leiloes nao pode ser lida"
-    if rodada.em_leilao_lido or leilao_reaproveitado:
+    if p.leilao_confiavel:
         repo.set_meta("total_em_leilao", len(rodada.em_leilao))
+        repo.set_meta("lista_em_leilao", json.dumps(sorted(rodada.em_leilao)))
     if rodada.em_leilao_em:
         repo.set_meta("em_leilao_em", rodada.em_leilao_em)
     if rodada.inicio:
         repo.set_meta("rodada_inicio", rodada.inicio)
         repo.set_meta("rodada_fim", rodada.fim)
 
-    # A rodada e mensal e a lista muda inteira. Sem esta checagem, o
-    # instantaneo da rodada de setembro seria restaurado dentro da rodada de
-    # outubro e o site mostraria nomes que ja nao estao em disputa, com a
-    # situacao congelada no mes anterior. `anterior` ja foi lido acima, antes
-    # do pool.montar, para o reaproveitamento da lista de leiloes.
-    reaproveitados = 0
-    if anterior:
-        fim_anterior = (anterior.get("rodada") or {}).get("fim")
-        if fim_anterior and rodada.fim and fim_anterior != rodada.fim:
-            print(f"  rodada virou ({fim_anterior} -> {rodada.fim}); "
-                  f"comecando do zero", flush=True)
-            repo.esquecer_leituras()
-        else:
-            reaproveitados = repo.restaurar(instantaneo.candidatos_de(anterior))
-            # a curva da rodada tambem mora no instantaneo (o banco do
-            # runner e refeito a cada execucao)
-            repo.restaurar_ritmo(*instantaneo.ritmo_de(anterior))
 
-    # Depois do instantaneo, para a leitura de casa concorrer com a dele, e
-    # antes do esquecer e da lista de leiloes, que continuam mandando.
-    aplicar_leituras_de_casa(ctx, rodada, diga)
-    # O nome reposto que ja nao esta no pool (a lista oficial o tirou, ou a
-    # nota caiu abaixo do corte) viria com a nota de quando foi lido: a nota
-    # e so funcao do nome, entao e recalculada, e a lista nao mistura regras.
-    repo.renotar_historico(lambda dominio: pool.nota_de(dominio, vocabularios))
+def restaurar_instantaneo(p: Preparo) -> None:
+    """
+    As leituras do instantaneo anterior, se ele for desta rodada.
 
-    # Leitura de antes da abertura e de outra fase: entre a saida da lista
-    # e a abertura, o nome travado deve responder status 5 (medido so
-    # depois do fechamento, S16), que o frescor trata como fixo e nunca
-    # mais releria. Vale para
-    # qualquer status lido antes da abertura. Depois do restaurar, que a
-    # repoe, e antes da lista de leiloes, que carimba com a hora da lista.
-    if not antes_da_abertura(rodada.inicio, int(time.time())):
-        esquecidas = ctx.repo.esquecer_leituras_antes(rodada.inicio)
-        if esquecidas:
-            diga(f"{esquecidas} leituras de antes da abertura "
-                 f"({rodada.inicio}) voltam para a fila")
+    A rodada e mensal e a lista muda inteira. Sem esta checagem, o
+    instantaneo da rodada de setembro seria restaurado dentro da rodada de
+    outubro e o site mostraria nomes que ja nao estao em disputa, com a
+    situacao congelada no mes anterior.
+    """
+    anterior, rodada, repo = p.anterior, p.rodada, p.ctx.repo
+    if not anterior:
+        return
+    fim_anterior = (anterior.get("rodada") or {}).get("fim")
+    if fim_anterior and rodada.fim and fim_anterior != rodada.fim:
+        print(f"  rodada virou ({fim_anterior} -> {rodada.fim}); "
+              f"comecando do zero", flush=True)
+        repo.esquecer_leituras()
+    else:
+        p.reaproveitados = repo.restaurar(instantaneo.candidatos_de(anterior))
+        # a curva da rodada tambem mora no instantaneo (o banco do
+        # runner e refeito a cada execucao)
+        repo.restaurar_ritmo(*instantaneo.ritmo_de(anterior))
 
-    # Depois do restaurar, e nao antes: o restaurar repoe a leitura antiga, e
-    # e justamente ela que a lista de leiloes, mais nova, precisa corrigir.
-    viraram = repo.aplicar_lista_de_leiloes(rodada.em_leilao_em)
-    # e o outro sentido: quem saiu da lista teve o leilao encerrado, e a
-    # leitura "leilao aberto" ficou velha. So roda com dado de em_leilao
-    # confiavel (lido agora ou reaproveitado): sem isso, `em_leilao` vazio
-    # por falta de leitura apagaria todo COMPETITIVO legitimo.
-    sairam = 0
-    if rodada.em_leilao_lido or leilao_reaproveitado:
-        sairam = repo.encerrar_leiloes_fora_da_lista()
 
-    print(f"pool com {resumo.total} dominios, "
-          f"{reaproveitados} resultados reaproveitados, "
-          f"{viraram} passaram a leilao pela lista oficial, "
-          f"{sairam} sairam dela e voltam para a fila", flush=True)
-    return rodada
+def restaurar_casa(p: Preparo) -> None:
+    """
+    Depois do instantaneo, para a leitura de casa concorrer com a dele, e
+    antes do esquecer e da lista de leiloes, que continuam mandando.
+    """
+    aplicar_leituras_de_casa(p.ctx, p.rodada, p.diga)
+
+
+def renotar(p: Preparo) -> None:
+    """
+    O nome reposto que ja nao esta no pool (a lista oficial o tirou, ou a
+    nota caiu abaixo do corte) viria com a nota de quando foi lido: a nota
+    e so funcao do nome, entao e recalculada, e a lista nao mistura regras.
+    """
+    p.ctx.repo.renotar_historico(lambda dominio: pool.nota_de(dominio, p.vocabularios))
+
+
+def esquecer_antes_da_abertura(p: Preparo) -> None:
+    """
+    Leitura de antes da abertura e de outra fase: entre a saida da lista e a
+    abertura, o nome travado deve responder status 5 (medido so depois do
+    fechamento, S16), que o frescor trata como fixo e nunca mais releria.
+    Vale para qualquer status lido antes da abertura. Depois dos restaurar,
+    que a repoem, e antes da lista de leiloes, que carimba com a hora da lista.
+    """
+    if antes_da_abertura(p.rodada.inicio, p.instante):
+        return
+    esquecidas = p.ctx.repo.esquecer_leituras_antes(p.rodada.inicio)
+    if esquecidas:
+        p.diga(f"{esquecidas} leituras de antes da abertura "
+               f"({p.rodada.inicio}) voltam para a fila")
+
+
+def aplicar_lista_de_leiloes(p: Preparo) -> None:
+    """
+    Depois dos restaurar, e nao antes: o restaurar repoe a leitura antiga, e
+    e justamente ela que a lista de leiloes, mais nova, precisa corrigir. E o
+    outro sentido: quem saiu da lista teve o leilao encerrado, e a leitura
+    "leilao aberto" ficou velha. So roda com dado de em_leilao confiavel:
+    sem isso, `em_leilao` vazio por falta de leitura apagaria todo
+    COMPETITIVO legitimo.
+    """
+    repo = p.ctx.repo
+    p.viraram = repo.aplicar_lista_de_leiloes(p.rodada.em_leilao_em)
+    if p.leilao_confiavel:
+        p.sairam = repo.encerrar_leiloes_fora_da_lista()
+
+
+# A ordem do preparar. Cada passo depende dos de cima; os testes conferem as
+# precedencias que ja custaram caro (TestPassosDoPreparar).
+PASSOS = (baixar_rodada, reaproveitar_leilao, carregar_vocabularios, montar_pool,
+          escrever_todos, gravar_pool, restaurar_instantaneo, restaurar_casa,
+          renotar, esquecer_antes_da_abertura, aplicar_lista_de_leiloes)
+
+
+def preparar(ctx, nota_minima, teto, links_minimo=None, instante=None):
+    """
+    Monta o banco da execucao: listas oficiais, pool, todos.json e as
+    leituras que valem para esta rodada, nos PASSOS. `instante` (epoch) e o
+    relogio de quem chama; sem ele, o de agora.
+    """
+    p = Preparo(ctx, nota_minima, teto, links_minimo,
+                int(time.time()) if instante is None else int(instante))
+    for passo in PASSOS:
+        passo(p)
+    print(f"pool com {p.resumo.total} dominios, "
+          f"{p.reaproveitados} resultados reaproveitados, "
+          f"{p.viraram} passaram a leilao pela lista oficial, "
+          f"{p.sairam} sairam dela e voltam para a fila", flush=True)
+    return p.rodada
 
 
 def gravar_resumo(ctx, alvos: int, tentados: int = 0, erros: int = 0,
@@ -253,7 +346,7 @@ def gravar_resumo(ctx, alvos: int, tentados: int = 0, erros: int = 0,
                    "gravado_em": agora()}, f)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--modo", choices=("manter", "backlog", "vigia"),
                     default="manter",
@@ -269,21 +362,24 @@ def main():
                     help="pausa entre consultas; nao diminua")
     ap.add_argument("--nota-minima", type=int, default=pool.NOTA_MINIMA)
     ap.add_argument("--teto", type=int, default=pool.TETO_LIBERACAO)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     ctx = padrao
     pausa = max(PAUSA_SEGURA, args.delay)
     # antes de tudo: o prazo dos quentes e a promessa gravada no JSON
     # dependem do intervalo (ver frescor.configurar)
     frescor.configurar(args.intervalo_horas)
-    rodada = preparar(ctx, args.nota_minima, args.teto)
+    # o relogio das decisoes, lido uma vez: a fase que o preparar ve e a que
+    # decide a consulta e a fila sao a mesma, mesmo na virada das 15h
+    instante = int(time.time())
+    rodada = preparar(ctx, args.nota_minima, args.teto, instante=instante)
 
-    if antes_da_abertura(rodada.inicio, int(time.time())):
+    if antes_da_abertura(rodada.inicio, instante):
         # a lista nova ja foi aplicada acima; o site sai com ela, sem leitura
         print(f"rodada abre em {rodada.inicio}: nenhuma consulta antes disso",
               flush=True)
         gravar_resumo(ctx, 0, pulada="antes_da_abertura")
-        exportar_site.main()
+        exportar_site.build_site(ctx, agora())
         return
 
     if args.modo != "manter":
@@ -291,14 +387,14 @@ def main():
 
     # com folga, para nunca estourar o limite do runner
     cabem = int(args.minutos * 60 / (pausa + 0.2)) + 5
-    alvos = manutencao.alvos(ctx.repo, int(time.time()), cabem,
+    alvos = manutencao.alvos(ctx.repo, instante, cabem,
                              intervalo=int(args.intervalo_horas * 3600),
                              rodada_inicio=frescor.epoch(rodada.inicio))
     if not alvos:
         # a lista de leiloes ja pode ter mudado alguem: publica mesmo assim
         print("nada para verificar")
         gravar_resumo(ctx, 0)
-        exportar_site.main()
+        exportar_site.build_site(ctx, agora())
         return
 
     print(f"ate {len(alvos)} dominios em {args.minutos:.0f} min, "
@@ -314,7 +410,8 @@ def main():
     gravar_resumo(ctx, len(alvos), p.feitos, p.erros, p.bloqueios,
                   barrada=p.barrada, motivo=p.motivo)
 
-    exportar_site.main()
+    # o carimbo do site e o da exportacao, depois da varredura
+    exportar_site.build_site(ctx, agora())
 
     if p.barrada:
         print(f"\nvarredura barrada ({p.motivo}): a proxima execucao retoma "

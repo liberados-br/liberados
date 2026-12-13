@@ -24,7 +24,13 @@ import time
 from dataclasses import dataclass
 
 from ..adaptadores.repositorio import Candidato
-from ..dominio import categorias, frescor, relevancia, ritmo
+from ..dominio import categorias, frescor, linha_do_tempo, relevancia, ritmo
+from ..dominio.desfecho import Desfecho, desfecho
+from ..dominio.linha import (  # noqa: F401
+    I_CATEGORIAS, I_CANDIDATOS, I_CHEGADA_MAX, I_CHEGADA_MIN, I_CLASSE, I_COM, I_DOMINIO,
+    I_ELEGIVEL, I_EM_LEILAO, I_LINKS, I_MOTIVOS, I_NOTA, I_RISCO, I_SINAL, I_SITUACAO,
+    I_VERIFICADO, LARGURA,
+)
 from ..dominio.marcas import MARCAS, Risco
 from ..dominio.situacao import Situacao, situacao_de
 from .manutencao import classes_de
@@ -44,26 +50,22 @@ SITUACOES = (
 )
 RISCOS = (Risco.OK, Risco.ATENCAO, Risco.RISCO)
 
-# posicoes dentro de cada item
-I_DOMINIO, I_SITUACAO, I_CANDIDATOS, I_NOTA, I_ELEGIVEL, I_MOTIVOS, I_RISCO = range(7)
-I_EM_LEILAO, I_VERIFICADO, I_CLASSE, I_CATEGORIAS = 7, 8, 9, 10
-# quando o primeiro concorrente chegou e quando o ultimo visivel
-# chegou (epoch UTC, 0 = desconhecido). Estimativa pelo ritmo da rodada
-# (dominio/ritmo.py); os numeros de ticket em si nunca vao para o site.
-I_CHEGADA_MIN, I_CHEGADA_MAX = 11, 12
-# [referentes sem plataforma, muito citados] do indice de links, ou 0 (sem
-# linha no indice); a etiqueta "N links" da lista sai daqui
-I_LINKS = 13
-# o sinal ruim mais recente que o Cloudflare Intel deu ao nome ("Apostas"), ou 0
-I_SINAL = 14
-
 # 2 adicionou em_leilao; 3 os criterios; 4 a idade e a classe de frescor de
 # cada item. Antes do 4 o JSON so tinha o `gerado_em` global, e restaurar
 # carimbava todo mundo com ele: dado de 30 horas voltava parecendo novo.
 # 5: categorias de negocio (bits), para o filtro por ramo.
 # 6: links do grafo do CommonCrawl, para a etiqueta "N links" (I_LINKS).
 # 7: o sinal ruim do Cloudflare Intel (I_SINAL), para o aviso ao lado do nome.
-VERSAO_FORMATO = 7
+# 8: o campo `previa` (casos/previa.py), o mesmo do todos.json; o
+# exportar_site.py acrescenta a ele as `linhas` (previa.com_linhas).
+# 9: o .com do mesmo nome (I_COM) e o campo `grafo_com` (de que grafo e
+# quantos nos), para a ficha do .com dizer a data e o denominador.
+# 10: a faixa do .com vai de 0 a 5 (antes 0 a 2), um corte por ordem de grandeza.
+# 11: e de 0 a 6, com o corte dos 100.
+# 12: o campo `elegiveis` (casos/elegiveis.py), que o exportar_site.py
+# preenche: os elegiveis ao leilao da rodada, nome a nome, com as `linhas`
+# dos que o instantaneo nao tem.
+VERSAO_FORMATO = 12
 
 
 def criterios(nota_minima: int) -> dict:
@@ -151,17 +153,24 @@ def exportar(candidatos: list[Candidato], meta: Metadados, *,
              agora_epoch: int | None = None,
              links: dict[str, tuple[int, int]] | None = None,
              grafo_links: str = "",
-             sinais: dict[str, str] | None = None) -> dict:
+             sinais: dict[str, str] | None = None,
+             previa: dict | None = None,
+             com: dict[str, int] | None = None,
+             grafo_com: dict | None = None) -> dict:
     """
     Monta o dicionario que vai virar dados.json. `pessoas` e a mesma lista
     que todos.json usa para a categoria de nomes (dicionarios.pessoas()).
     `serie` e `primeiro` sao o ritmo da rodada (repositorio.serie_ritmo).
     `links` e o indice "quem aponta" (dicionarios.Repositorio.links), e
     `grafo_links` o trimestre do grafo de onde ele saiu; `sinais`, o sinal
-    ruim de cada nome (dicionarios.Repositorio.sinais_ruins).
+    ruim de cada nome (dicionarios.Repositorio.sinais_ruins). `previa` e o
+    campo de casos/previa.ler (os nomes previstos para o leilao da rodada
+    seguinte), ou None. `com` e `grafo_com` sao o .com do mesmo nome
+    (dicionarios.Repositorio.pontocom): {rotulo: faixa} e {"grafo", "total"}.
     """
     links = links or {}
     sinais = sinais or {}
+    com = com or {}
     vocabulario: dict[str, int] = {}
     serie = [tuple(p) for p in serie or []]
     agora_epoch = agora_epoch or int(time.time())
@@ -177,6 +186,7 @@ def exportar(candidatos: list[Candidato], meta: Metadados, *,
             # LIMITADO, ERRO e afins nao sao fato sobre o dominio: ficam fora,
             # e como saem do JSON serao reconsultados na proxima varredura
             continue
+        rotulo, extensao = relevancia.separar(c.dominio)
         itens.append([
             c.dominio,
             SITUACOES.index(situacao),
@@ -188,14 +198,15 @@ def exportar(candidatos: list[Candidato], meta: Metadados, *,
             int(c.em_leilao),
             frescor.epoch(c.verificado_em) or 0,
             frescor.CLASSES.index(classes[c.dominio]),
-            categorias.mascara(relevancia.separar(c.dominio)[0] or "", pessoas),
+            categorias.mascara(rotulo or "", pessoas, extensao or ""),
             _chegada(c, serie, c.ticket_min, c.chegada_min),
             _chegada(c, serie, c.ticket_max, c.chegada_max),
             list(links[c.dominio]) if c.dominio in links else 0,
             sinais.get(c.dominio, 0),
+            com.get(rotulo or "", 0),
         ])
 
-    return {
+    dados = {
         "versao": VERSAO_FORMATO,
         "criterios": criterios(meta.nota_minima),
         "frescor": frescor.tabela(),
@@ -208,11 +219,39 @@ def exportar(candidatos: list[Candidato], meta: Metadados, *,
         "total_elegiveis": meta.total_elegiveis,
         "nao_verificados": meta.nao_verificados,
         "grafo_links": grafo_links,
+        "grafo_com": grafo_com or {},
+        "previa": previa,
+        "elegiveis": None,
         "status": [s.value for s in SITUACOES],
         "marcas": [r.value for r in RISCOS],
         "motivos": sorted(vocabulario, key=vocabulario.get),
         "itens": itens,
     }
+    # o canal da Linha do tempo (ADR 0003): derivado de rodada, gerado_em e
+    # itens, nunca editado; web/linha-do-tempo.js le a fase dele
+    dados["linha"] = linha_do_tempo.do_instantaneo(dados)
+    return dados
+
+
+def desfecho_da_linha(item: list, dados: dict, fase) -> Desfecho:
+    """
+    O desfecho (dominio/desfecho.py) de uma linha de `itens`, na fase dada
+    (Fase ou o valor dela). A linha diz a situacao pelo indice em `status`;
+    indice fora dele e linha sem leitura. A coluna de elegivel vira bool: 1 e
+    True; 0 so e False com o campo `elegiveis` (a lista oficial dos
+    elegiveis da rodada, formato 12), porque sem ele 0 tambem e "nao se
+    sabe". A coluna em_leilao e a lista oficial de leiloes.
+
+    A mesma conversao, para a mesma linha, e a de desfechoDaLinha em
+    site_modelo/lista/estado.js.
+    """
+    status = dados.get("status") or []
+    indice = item[I_SITUACAO]
+    situacao = status[indice] if isinstance(indice, int) and 0 <= indice < len(status) else None
+    coluna = item[I_ELEGIVEL] if len(item) > I_ELEGIVEL else 0
+    elegivel = True if coluna == 1 else (False if dados.get("elegiveis") is not None else None)
+    em_leilao = len(item) > I_EM_LEILAO and item[I_EM_LEILAO] == 1
+    return desfecho(situacao, item[I_CANDIDATOS] or 0, fase=fase, elegivel=elegivel, em_leilao=em_leilao)
 
 
 def escrever(dados: dict, caminho: str) -> int:

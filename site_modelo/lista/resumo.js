@@ -1,12 +1,13 @@
 // O resumo da busca e a escolha do filtro inicial.
 import { provisorios } from './acompanhados.js';
 import { buscaNaRodada, casaBusca, normalizarTermo } from './busca.js';
-import { $, CT, D, FILTROS, MINIMO_BUSCA_RODADA, N, NAO_VERIFICADO, PREFERENCIA, PREFERENCIA_FECHADA, SS, estado } from './estado.js';
+import { FILTROS } from './cartoes.js';
+import { $, CT, D, MINIMO_BUSCA_RODADA, N, NAO_VERIFICADO, PREFERENCIA, PREFERENCIA_FECHADA, SS, estado } from './estado.js';
 import { aConferir, proximaAberturaDoCalendario, rodadaFechada } from './fase.js';
 import { aplicar } from './filtros.js';
-import { passaMarca, visiveis } from './painel.js';
+import { visiveis } from './painel.js';
 import { carregarRodada } from './rodada.js';
-import { fichaDaBusca, filtrosLigados, rotulosDosFiltros } from './tabela.js';
+import { fichaDaBusca, filtrosLigados, rotulosDosFiltros, soltarFiltros } from './tabela.js';
 import { FUSO, desempateDaNota, extensaoDe, num } from './util.js';
 
 /** "09/09", no fuso do Registro.br. */
@@ -66,8 +67,7 @@ function contarBusca(linhas, q, passaFiltros) {
 function contagemDaBusca(q) {
   if (q.termo.length < MINIMO_BUSCA_RODADA) return null;
   const cat = estado.categoria === '' ? -1 : Number(estado.categoria);
-  const passa = (it) => passaMarca(it)
-    && (!estado.extensao || extensaoDe(it[D]) === estado.extensao)
+  const passa = (it) => (!estado.extensao || extensaoDe(it[D]) === estado.extensao)
     && (cat < 0 || Boolean((it[CT] || 0) & (1 << cat)));
   return contarBusca(estado.rodada || estado.dados.itens, q, passa);
 }
@@ -95,7 +95,7 @@ function pintarResumoDaBusca(q, casados = null) {
     return;
   }
   const cat = estado.categoria === '' ? -1 : Number(estado.categoria);
-  const passa = (it) => casaBusca(it, q) && passaMarca(it)
+  const passa = (it) => casaBusca(it, q)
     && (!estado.extensao || extensaoDe(it[D]) === estado.extensao)
     && (cat < 0 || Boolean((it[CT] || 0) & (1 << cat)));
   const naRodada = buscaNaRodada();
@@ -194,7 +194,7 @@ function pintarResumoDaBusca(q, casados = null) {
     partes.push(p);
     const parecido = { termo: normalizarTermo(nome.split('.')[0]), modo: 'contem', dominio: false };
     const sugestoes = (estado.rodada || [])
-      .filter((it) => it[D] !== nome && casaBusca(it, parecido) && passaMarca(it)
+      .filter((it) => it[D] !== nome && casaBusca(it, parecido)
         && (FILTROS.livres(it) || FILTROS.sem_competicao(it)))
       .sort((x, y) => y[N] - x[N] || desempateDaNota(x[D], y[D]))
       .slice(0, 5);
@@ -221,11 +221,23 @@ function pintarResumoDaBusca(q, casados = null) {
 }
 
 async function escolherFiltro(filtro) {
+  // Os acompanhados sao uma lista que a pessoa montou: aparecem todos. Uma
+  // busca ou uma situacao de antes ("Disputados", por exemplo) escondia os
+  // que acabaram de mudar, e a lista abria vazia.
+  if (filtro === 'acompanhados') {
+    estado.busca = '';
+    $('#busca').value = '';
+    soltarFiltros();
+  }
   estado.filtro = filtro;
   estado.cartaoEscolhido = true;   // a busca passa a olhar so este cartao
   estado.pagina = 0;
   estado.retidos.clear();       // quem mudou so fica ate a troca de lista
-  if (filtro === 'rodada') await carregarRodada();
+  // a previa tem nome de fora do instantaneo: a nota dele vem do dados.json
+  // (semearPrevia) ou, num instantaneo sem as `linhas`, do todos.json
+  // o mesmo vale para os elegiveis ao leilao (semearElegiveis)
+  if (filtro === 'rodada' || (filtro === 'previa' && !estado.previaCompleta)
+      || (filtro === 'elegiveis' && !estado.elegiveisCompleta)) await carregarRodada();
   aplicar();
 }
 

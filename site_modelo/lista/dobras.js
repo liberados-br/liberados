@@ -3,10 +3,16 @@
 // computador o botao nao aparece. Ele nasce com hidden, entao sem este script
 // tudo fica aberto, como sempre foi.
 
-/** Quantos seletores de filtro e ordem fogem da primeira opcao. */
+import { estado } from './estado.js';
+
+/**
+ * Quantos filtros e a ordem fogem do padrao. O <select> do .com guarda so a
+ * faixa da web; a opcao "agora" conta a parte ("conferir" so liga a
+ * conferencia, sem filtrar, e nao conta).
+ */
 function filtrosAtivos() {
   return [...document.querySelectorAll('#controles-filtros select')]
-    .filter((s) => s.selectedIndex > 0).length;
+    .filter((s) => s.selectedIndex > 0).length + (estado.comAgora ? 1 : 0);
 }
 
 /** Fechada, a dobra dos filtros diz quantos estao valendo. */

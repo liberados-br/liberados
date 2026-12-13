@@ -115,10 +115,25 @@ def montar(rodada: Rodada, vocabularios, *, nota_minima: int = NOTA_MINIMA,
             nota=nota.valor, motivos=nota.motivos,
             risco=marca.risco, motivo_marca=marca.motivo))
 
+    da_liberacao = len(candidatos) - len(rodada.elegiveis)
+
+    # Processo competitivo de rodada anterior: a lista oficial o mantem e o
+    # ISAVAIL responde "em processo competitivo" (status 9), mas o nome nao
+    # esta na lista desta rodada. Sem linha, o cartao "Em leilao" contava so
+    # os desta rodada (1 de 15 em 24/10/2026).
+    ja = {c.dominio for c in candidatos}
+    for dominio in sorted(rodada.em_leilao - ja):
+        nota = nota_de(dominio, vocabularios)
+        marca = marca_de(dominio, vocabularios)
+        candidatos.append(Candidato(
+            dominio=dominio, fonte="leilao_anterior", em_leilao=True,
+            nota=nota.valor, motivos=nota.motivos,
+            risco=marca.risco, motivo_marca=marca.motivo))
+
     resumo = ResumoPool(
         total=len(candidatos),
         elegiveis=len(rodada.elegiveis),
-        da_liberacao=len(candidatos) - len(rodada.elegiveis),
+        da_liberacao=da_liberacao,
         descartados=descartados,
     )
     return candidatos, resumo

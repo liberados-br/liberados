@@ -1,8 +1,9 @@
 // O endereco da pagina: ler e escrever os parametros.
 import { fotografia, garantirLinha, gravarAcompanhados, iniciarRevisao } from './acompanhados.js';
 import { buscaNaRodada } from './busca.js';
+import { FILTROS } from './cartoes.js';
 import { MAXIMO_LISTA, avisarLista, lerListaDoLink, linkDaLista } from './compartilhada.js';
-import { $, FILTROS, NOMES_FILTRO, estado } from './estado.js';
+import { $, FAIXAS_COM, NOMES_FILTRO, estado } from './estado.js';
 import { aplicar } from './filtros.js';
 import { pintarContagens } from './painel.js';
 import { num } from './util.js';
@@ -37,8 +38,8 @@ function parametrosDaTela(paraCompartilhar = false) {
   if (estado.extensao) q.set('ext', estado.extensao);
   const cat = (estado.dados.categorias || [])[Number(estado.categoria)];
   if (estado.categoria !== '' && cat) q.set('ramo', cat.nome);
-  if (estado.marca) q.set('marca', estado.marca);
   if (estado.situacao) q.set('situacao', estado.situacao);
+  if (estado.com) q.set('com', estado.com);
   // a lista vai por ultimo e com virgula legivel (so [a-z0-9.-], sem escape)
   let texto = q.toString();
   if (lista) {
@@ -121,17 +122,20 @@ function lerParametros() {
     $('#busca').value = busca;
   }
   const filtro = q.get('filtro');
-  if (filtro && FILTROS[filtro] && filtro !== 'lista') estado.filtroPedido = filtro;
+  // ?filtro=previa guardado de antes, ja sem previa no dados.json: cai no padrao
+  if (filtro && FILTROS[filtro] && filtro !== 'lista'
+      && (filtro !== 'previa' || estado.previa.size)) estado.filtroPedido = filtro;
   const opcao = (sel, v) => [...$(sel).options].some((o) => o.value === v);
   const ordem = q.get('ordem');
   if (ordem && opcao('#ordem', ordem)) {
     estado.ordem = ordem;
     $('#ordem').value = ordem;
   }
-  const marca = q.get('marca');
-  if (marca && opcao('#marca', marca)) {
-    estado.marca = marca;
-    $('#marca').value = marca;
+  // so as faixas da web: as opcoes "agora" nunca vem pelo link
+  const com = q.get('com');
+  if (com && com in FAIXAS_COM && $('#com') && opcao('#com', com)) {
+    estado.com = com;
+    $('#com').value = com;
   }
   const situacao = q.get('situacao');
   if (situacao && opcao('#situacao', situacao)) {

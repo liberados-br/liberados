@@ -36,6 +36,18 @@ O QUE A SERIE MOSTROU
 
 Toda contagem aqui e sobre as rodadas CAPTURADAS. Mes sem copia completa
 nao entra, e sequencia so conta meses seguidos que foram capturados.
+
+COPIAS COMPLEMENTARES
+
+Listas guardadas fora do Internet Archive entram so nos meses que o arquivo
+nao tem (`completar`), nunca no lugar de uma copia dele. Algumas vem sem as
+linhas de controle (sem o periodo e sem "# Fim do arquivo"); nessas o
+periodo sai do calendario oficial, salvo quando outra lista cita o periodo
+daquele mes (`periodos_citados`). A regra da segunda quarta-feira acerta a
+abertura de 98 das 103 rodadas datadas de set/2017 a set/2026; as outras 5
+abriram um dia depois (medido em 02/10/2026). Por isso a rodada datada pela
+regra fica marcada (`data_pela_regra`) e nao entra em conta de dia da
+semana.
 """
 
 from __future__ import annotations
@@ -43,7 +55,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
+
+from garimpo.dominio import calendario, extensoes
 
 _PERIODO = re.compile(r"no per\S*odo de (\d{4}-\d{2}-\d{2})\S* a (\d{4}-\d{2}-\d{2})")
 _GERADO = re.compile(r"gerado em (\S+)")
@@ -58,6 +72,7 @@ class Copia:
     gerado_em: str
     nomes: tuple[str, ...]
     completa: bool
+    data_pela_regra: bool = False
 
 
 @dataclass
@@ -67,6 +82,8 @@ class Rodada:
     gerado_em: str
     nomes: frozenset = field(default_factory=frozenset)
     total_linhas: int = 0
+    data_pela_regra: bool = False   # periodo pelo calendario, sem cabecalho
+    complementar: bool = False      # copia de fora do arquivo (ver docstring)
 
 
 def decodificar(bruto: bytes) -> str:
@@ -110,8 +127,60 @@ def agrupar_por_rodada(copias) -> dict[date, Rodada]:
         atual = rodadas.get(c.inicio)
         if atual is None or c.gerado_em > atual.gerado_em:
             rodadas[c.inicio] = Rodada(c.inicio, c.fim, c.gerado_em,
-                                       frozenset(c.nomes), len(c.nomes))
+                                       frozenset(c.nomes), len(c.nomes),
+                                       data_pela_regra=c.data_pela_regra)
     return dict(sorted(rodadas.items()))
+
+
+# um nome de dominio por linha; o resto (texto de pagina colado junto,
+# palavra solta) fica de fora
+_NOME = re.compile(r"^[a-z0-9\u00e0-\u00ff-]+(\.[a-z0-9-]+)+$")
+
+
+def periodos_citados(texto: str) -> dict[tuple[int, int], tuple[date, date]]:
+    """(ano, mes) -> periodo, de toda linha "no periodo de ... a ..." do texto."""
+    saida = {}
+    for m in _PERIODO.finditer(texto):
+        ini, fim = date.fromisoformat(m.group(1)), date.fromisoformat(m.group(2))
+        saida[(ini.year, ini.month)] = (ini, fim)
+    return saida
+
+
+def ler_sem_cabecalho(texto: str, ano: int, mes: int, periodos=None) -> Copia:
+    """
+    Lista de liberacao de um mes conhecido (pelo nome do arquivo), com ou sem
+    as linhas de controle. Fica so o que tem forma de nome de dominio, sem
+    repetir. Sem cabecalho: periodo citado por outra lista, senao a regra do
+    calendario (marcada em `data_pela_regra`). Sem cabecalho tambem nao ha
+    "Fim do arquivo" para conferir; a copia entra como inteira, e conferir a
+    completude e de quem a trouxe.
+    """
+    c = ler_lista(texto)
+    nomes = tuple(dict.fromkeys(n for n in c.nomes if _NOME.match(n)))
+    if c.inicio is not None:
+        return Copia(c.inicio, c.fim, c.gerado_em, nomes, c.completa)
+    citado = (periodos or {}).get((ano, mes))
+    if citado:
+        return Copia(citado[0], citado[1], "", nomes, True)
+    inicio = calendario.abertura(ano, mes).date()
+    return Copia(inicio, inicio + timedelta(days=calendario.DIAS_ABERTA), "", nomes, True,
+                 data_pela_regra=True)
+
+
+def completar(rodadas: dict[date, Rodada], copias) -> dict[date, Rodada]:
+    """
+    A serie com as copias complementares, so nos MESES que ela nao tem. O
+    teste e por mes, nao por data: uma data pela regra pode cair um dia antes
+    da real, e a mesma rodada nao pode entrar duas vezes.
+    """
+    meses = {(d.year, d.month) for d in rodadas}
+    saida = dict(rodadas)
+    for d, r in agrupar_por_rodada(copias).items():
+        if (d.year, d.month) not in meses:
+            r.complementar = True
+            saida[d] = r
+            meses.add((d.year, d.month))
+    return dict(sorted(saida.items()))
 
 
 def meses_entre(a: date, b: date) -> int:
@@ -216,6 +285,31 @@ def origem_dos_elegiveis(rodadas: dict[date, Rodada], elegiveis: dict[date, Roda
             "nas_3_anteriores": sum(1 for n in e if n in ant[0] and n in ant[1] and n in ant[2]),
             "nas_4_anteriores": sum(1 for n in e if all(n in a for a in ant)),
         })
+    return saida
+
+
+def elegiveis_reconstruidos(rodadas: dict[date, Rodada], elegiveis: dict[date, Rodada],
+                            desde: date) -> dict[date, Rodada]:
+    """
+    A lista de elegiveis dos meses que nao tem copia, pela regra das tres
+    travas: nome que esta em quatro listas de liberacao seguidas (travou nas
+    tres anteriores e voltou), fora categoria que nao vai a leilao. Medido
+    em 02/10/2026 contra as 57 rodadas com copia de jul/2019 a set/2026:
+    todo nome assim estava na lista oficial (precisao 100%), e eles somam
+    99,4% dela na mediana. Antes de jul/2019 a lista seguia outra regra, por
+    isso `desde`. As rodadas voltam marcadas `complementar`: servem a ficha,
+    nunca a conta que mede a regra (seria circular).
+    """
+    datas = list(rodadas)
+    com_copia = {(d.year, d.month) for d in elegiveis}
+    saida: dict[date, Rodada] = {}
+    for i in range(3, len(datas)):
+        d = datas[i]
+        if d < desde or (d.year, d.month) in com_copia or meses_entre(datas[i - 3], d) != 3:
+            continue
+        quatro = rodadas[d].nomes.intersection(*(rodadas[datas[i - j]].nomes for j in (1, 2, 3)))
+        nomes = frozenset(n for n in quatro if not extensoes.restrita(categoria(n)))
+        saida[d] = Rodada(d, rodadas[d].fim, "", nomes, len(nomes), complementar=True)
     return saida
 
 

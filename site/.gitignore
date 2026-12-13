@@ -11,16 +11,13 @@ regras-do-br/
 insights/
 api-registrobr/
 *.md
-sitemap.xml
-robots.txt
-llms.txt
 glossario/
 onde-registrar-dominio-com-br/
 privacidade-do-dominio-br/
 quando-volta/
 comprar-dominio-que-ja-tem-dono/
 dominios/
-llms-full.txt
+avisos/
 # serie historica e imagens por insight (copiadas de docs/historico e site_modelo/og)
 dados/
 og/
@@ -29,6 +26,7 @@ og/
 # eram versionados e o commit ficava velho: a fonte e site_modelo/ e web/
 compartilhar.js
 agenda.js
+avisos.js
 ficha.js
 letra.js
 erro404.js
@@ -42,5 +40,11 @@ style.css
 disputa.js
 pontocom.js
 imagens/
-# a chave do IndexNow, copiada de site_modelo/ (CHAVE_INDEXNOW)
-*.txt
+seu-nome.js
+favicon.svg
+favicon-48.png
+favicon.ico
+apple-touch-icon.png
+# PASTAS em exportar_site.py
+fontes/
+lista/

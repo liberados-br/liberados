@@ -1,0 +1,27 @@
+<!--
+titulo: Avisos da rodada por e-mail
+titulo_busca: Aviso por e-mail da lista de domínios .br liberados
+descricao: Receba por e-mail quando a lista da rodada de liberação de domínios .br sai, quando a rodada abre e no último dia para se candidatar.
+tipo: pagina
+data: 2026-10-05
+scripts: avisos.js
+-->
+
+<!-- Tambem e o destino do link de confirmacao (/avisos/?c=<token>):
+     avisos.js confirma por POST daqui, e nao o proprio link, para o
+     antivirus de e-mail que abre links sozinho nao confirmar por ninguem
+     (worker/avisos.js). -->
+<div class="avisos-pagina" id="avisos-confirmacao" hidden></div>
+
+<div id="avisos-pedir">
+  <p class="entrada">
+    Todo mês o Registro.br publica a lista de domínios .br que voltam ao
+    mercado. Os avisos chegam em três dias de cada rodada: quando a lista sai,
+    com os nomes de melhor nota; quando a rodada abre; e no último dia para
+    se candidatar. De vez em quando vai junto uma novidade do Liberados.
+  </p>
+  <div class="avisos-pagina" data-avisos="pagina-avisos"></div>
+  <p>
+    O e-mail serve só para estes avisos e as novidades do Liberados.
+  </p>
+</div>

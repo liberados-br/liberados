@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
@@ -7,12 +7,13 @@
 <meta name="description" content="{{descricao}}">
 {{robots}}
 <link rel="canonical" href="{{canonical}}">
+{{hreflang}}
 <meta property="og:type" content="{{og_tipo}}">
 <meta property="og:site_name" content="{{nome}}">
 <meta property="og:title" content="{{titulo}}">
 <meta property="og:description" content="{{descricao}}">
 <meta property="og:url" content="{{canonical}}">
-<meta property="og:locale" content="pt_BR">
+<meta property="og:locale" content="{{og_locale}}">
 <meta property="og:image" content="{{imagem}}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -28,10 +29,20 @@
    bloco, calculado no build. O texto tem de ser identico em toda pagina:
    e um hash so para o site inteiro. */
 (function () {
+  // /quando-volta/?d=nome: a ficha chega depois (RDAP + indices) e empurraria
+  // o resto da pagina. A classe reserva a altura dela (extra.css) antes da
+  // primeira pintura; ficha.js roda depois dela e chegaria tarde.
+  if (/[?&]d=[^&]/.test(location.search)) {
+    document.documentElement.classList.add("ficha-pedida");
+  }
   try {
     var t = localStorage.getItem("tema");
     if (t === "claro" || t === "escuro") {
       document.documentElement.setAttribute("data-tema", t);
+    }
+    // quem ja deu um e-mail nao ve o campo dos avisos (avisos.js)
+    if (localStorage.getItem("avisos") === "inscrito") {
+      document.documentElement.classList.add("avisos-inscrito");
     }
   } catch (e) { /* navegacao anonima bloqueia o storage; segue no sistema */ }
 })();
@@ -45,16 +56,17 @@
 </head>
 <body>
 
-<a class="pular" href="#conteudo">Pular para o conteúdo</a>
+<a class="pular" href="#conteudo">{{pular}}</a>
 
 <header>
-  <a class="marca-nome" href="/">{{nome}}</a>
-  <nav class="abas" aria-label="Seções">
+  <a class="marca-nome" href="{{marca_href}}">{{nome}}</a>
+  <nav class="abas" aria-label="{{aria_secoes}}">
     {{nav}}
   </nav>
   <div class="cabecalho-acoes">
     {{cabecalho_extra}}
-    <button id="btn-tema" class="tema" type="button" aria-label="Tema">
+    {{idiomas_topo}}
+    <button id="btn-tema" class="tema" type="button" aria-label="{{aria_tema}}">
       <svg class="icone-sistema" viewBox="0 0 24 24" aria-hidden="true">
         <rect x="2" y="4" width="20" height="14" rx="2"/>
         <path d="M8 21h8M12 18v3"/>
@@ -79,7 +91,12 @@
   {{rodape}}
 </footer>
 
-<script src="/tema.js"></script>
+<!-- defer: o tema guardado ja foi aplicado pelo script inline do <head>;
+     este arquivo so liga o botao, centraliza a aba ativa e mede o cabecalho,
+     e nada disso precisa segurar a primeira pintura. defer e module rodam na
+     ordem do documento, entao ele continua antes dos scripts da pagina. -->
+<script defer src="/tema.js"></script>
+<script defer src="/idioma.js"></script>
 {{scripts}}
 </body>
 </html>

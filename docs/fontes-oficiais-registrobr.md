@@ -58,7 +58,7 @@ internas em Go. Nada sobre domínios.
 | `doc/br-rdap-extensions-02.txt` (2020) | a especificação da extensão NIC.br do RDAP | os mesmos campos da biblioteca Go, com exemplos |
 | `libepp-nicbr/en-policy-restrictions-espec.txt` (arquivo de 08/2026, texto datado de 08/2021) | política e restrições do EPP do `.br` | as mensagens de erro do `domain:create` (as reservas acima, o limite de tickets por organização, "domínio aguardando o próximo processo de liberação"), a regra de que `flag1` significa "a organização detém a marca", e que `www.` não entra na liberação |
 | `libepp-nicbr/draft-neves-epp-brdomain-05.txt` (2011) | o draft IETF da extensão EPP `.br` | a definição do processo de liberação no nível do protocolo: "um nome apagado não volta ao espaço livre; passa por um Release Process"; os três finais; `releaseProc` com status `resolved`, `waiting` ou `denied` |
-| `saci-adm/` (07/2026) | decisões do SACI-Adm (disputas de domínio `.br`), em PDF | fonte de casos reais de disputa por marca; não lido ainda |
+| `saci-adm/` (21/09/2026: 741 PDFs, ~497 MB) | decisões do SACI-Adm (disputas de domínio `.br`), em PDF | a tabela estruturada está na página `registro.br/dominio/saci-adm/` (embutida no código, sem endpoint): 755 decisões de 28/04/2011 a 27/08/2026, com data, domínio, decisão, número do caso e link do PDF. Lida em 12/10/2026: 647 transferências, 66 mantidos com o titular, 41 cancelamentos, 1 arquivado; ABPI 536, OMPI 211, CCBC 5, CCRD 3; 1.058 domínios, 1.017 deles `.com.br`. Extraída em `work/registrobr-site-2026-10-12/saci-decisoes-extraido.json` (fora do git). Nenhum PDF aberto |
 | `gter/gter40/05-RDAP-br.pdf` | apresentação do RDAP `.br` no GTER | contexto |
 | `stats/`, `module-whmcs-epp-nicbr/`, `dnsshim/`, `geofeed/` | estatísticas de IPv6 de 2008, módulo WHMCS de 2013, ferramentas de DNS | nada para este projeto |
 
@@ -66,8 +66,10 @@ internas em Go. Nada sobre domínios.
 
 | Fonte | O que é | O que rendeu |
 |---|---|---|
-| Internet Archive, cópias de `registro.br/dominio/lista-*.txt` (CDX com `collapse=digest`) | as listas de rodadas antigas, que o Registro.br não mantém | 87 rodadas de liberação e 69 de elegíveis de 2017 a 2026: a regra das três travas (S13) e o atraso de ~5 meses do vencimento à lista (S14) |
-| `registro.br/dominio/estatisticas/` (JS) | base do `.br`, registrados e removidos em 24 h e 30 dias | conferência do tamanho da rodada: 123.273 removidos em 30 dias contra 125.453 nomes na rodada de 09/09/2026; base de 5.938.675 em 12/09/2026 |
+| Internet Archive, cópias de `registro.br/dominio/lista-*.txt` (CDX com `collapse=digest`) | as listas de rodadas antigas, que o Registro.br não mantém | 87 rodadas de liberação e 69 de elegíveis de 2017 a 2026 (os 22 meses de liberação que faltam vieram de listas cedidas por um leitor, F5): a regra das três travas (S13) e o atraso de ~5 meses do vencimento à lista (S14) |
+| `registro.br/nicstats.json` (o dado de `registro.br/dominio/estatisticas/`; diário, 200 sem cookie) | base do `.br`, **domínios registrados por extensão** (as 147), IDNA, DNSSEC, registrados e removidos em 24 h e 30 dias, tickets emitidos, situação das delegações | conferência do tamanho da rodada: 123.273 removidos em 30 dias contra 125.453 nomes na rodada de 09/09/2026; base de 5.938.675 em 12/09/2026 e de 6.011.826 em 12/10/2026 (114.764 removidos em 30 dias, contra 157.550 na lista de outubro). A contagem por extensão é o denominador de "quanto de cada extensão voltou" |
+| `registro.br/dominio/proclib-schedule.json` (106 bytes, 200 sem cookie; visto em 12/10/2026) | o calendário oficial do processo de liberação: `StartsAt`, `EndsAt`, `Publish` (se a página mostra os links das listas) e `Next`, as duas datas seguintes | em 12/10/2026: `{"StartsAt":"14/10/2026 15h","EndsAt":"21/10/2026 15h","Publish":true,"Next":["11/11/2026","09/12/2026"]}`. Bate com a regra da segunda quarta-feira de `garimpo/dominio/calendario.py`; é a fonte para pegar um deslocamento por feriado. Cadência de geração não medida |
+| `registro.br/dominio/public_providers.json` | os provedores de serviço (101 em 12/10/2026; 42 com `empbr`) | lista de quem registra `.br` por EPP; sem mudança desde 03/10/2026 |
 
 ## O que não é feito, e por quê
 

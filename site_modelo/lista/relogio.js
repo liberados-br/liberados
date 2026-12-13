@@ -35,11 +35,41 @@ function escolherMarco(botao) {
   tiqueDoRelogio();
 }
 
+function ligarMarcos() {
+  for (const b of marcosDoRelogio()) {
+    b.addEventListener('click', () => {
+      escolherMarco(b);
+      andarRelogio();
+    });
+  }
+}
+
+/*
+ * Pagina da rodada aberta vista depois do fechamento: o build deixou pronta
+ * a contagem que o build seguinte grava (#p-relogio-fechada, a da rodada
+ * seguinte, paginas.relogio_depois_do_fechamento), e ela entra no lugar
+ * desta, que ja nao tem data pela frente. Quem chama liga os marcos; o
+ * lembrete novo o fase.js liga na proxima pintura da fase.
+ */
+function trocarPelaContagemSeguinte() {
+  const molde = document.querySelector('#p-relogio-fechada');
+  const caixa = document.querySelector('#relogio');
+  if (!molde || !caixa || !molde.content || !molde.content.querySelector('#relogio')) return false;
+  caixa.replaceWith(molde.content.cloneNode(true));
+  molde.remove();
+  return true;
+}
+
 /** O primeiro que ainda nao passou, preferindo a abertura (o que a pessoa quer saber). */
 function marcoPadrao() {
   const agora = agoraMs();
   const futuros = marcosDoRelogio().filter((b) => new Date(b.dataset.alvo) > agora);
   return futuros.find((b) => b.dataset.marco !== 'lista') || futuros[0] || null;
+}
+
+/** O rotulo que segue o numero de dias: "1 dia", "0 dias", "3 dias". */
+function rotuloDeDias(n) {
+  return n === 1 ? ' dia' : ' dias';
 }
 
 function tiqueDoRelogio() {
@@ -55,8 +85,13 @@ function tiqueDoRelogio() {
   let resta = Math.floor((alvo - agora) / 1000);
   if (resta < 0) {
     // chegou a hora: o alvo pula para a data seguinte, e a fase da pagina muda
-    const seguinte = marcoPadrao();
-    if (estado.dados) pintarFase(estado.dados.rodada);
+    let seguinte = marcoPadrao();
+    // a ultima data passou: a contagem da rodada seguinte, se o build a deixou
+    if (!seguinte && trocarPelaContagemSeguinte()) {
+      ligarMarcos();
+      seguinte = marcoPadrao();
+    }
+    if (estado.dados) pintarFase();
     if (seguinte && seguinte !== relogio.alvo) {
       escolherMarco(seguinte);
     } else {
@@ -78,6 +113,11 @@ function tiqueDoRelogio() {
     const el = document.getElementById(`relogio-${u}`);
     const texto = u === 'd' ? String(n) : String(n).padStart(2, '0');
     if (el && el.textContent !== texto) el.textContent = texto;
+    // o rotulo e o texto solto depois do <b> (paginas.py, relogio_da_pagina)
+    const rotulo = u === 'd' && el && el.nextSibling;
+    if (rotulo && rotulo.nodeType === 3 && rotulo.textContent !== rotuloDeDias(n)) {
+      rotulo.textContent = rotuloDeDias(n);
+    }
   }
   caixa.classList.toggle('reta-final', alvo - agora < 24 * 3600000);
   const desde = new Date(caixa.dataset.desdeAlvo || caixa.dataset.desde).getTime();
@@ -105,17 +145,13 @@ function andarRelogio() {
 
 function iniciarRelogio() {
   if (!document.querySelector('#relogio')) return;
-  const inicial = marcoPadrao();
+  let inicial = marcoPadrao();
+  if (!inicial && trocarPelaContagemSeguinte()) inicial = marcoPadrao();
   if (!inicial) {
     document.querySelector('#relogio').classList.add('escondido');
     return;
   }
-  for (const b of marcosDoRelogio()) {
-    b.addEventListener('click', () => {
-      escolherMarco(b);
-      andarRelogio();
-    });
-  }
+  ligarMarcos();
   escolherMarco(inicial);
   andarRelogio();
   document.addEventListener('visibilitychange', andarRelogio);
@@ -124,8 +160,11 @@ function iniciarRelogio() {
 export {
   relogio,
   marcosDoRelogio,
+  ligarMarcos,
+  trocarPelaContagemSeguinte,
   escolherMarco,
   marcoPadrao,
+  rotuloDeDias,
   tiqueDoRelogio,
   pararRelogio,
   andarRelogio,

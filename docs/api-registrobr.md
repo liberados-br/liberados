@@ -102,7 +102,7 @@ competitivo), mas é coincidência. A tabela oficial está em
 | `status` | Oficial | Classificação no código |
 |---|---|---|
 | `0` | disponível | `LIVRE` |
-| `1` | disponível, com tickets concorrentes | `LIVRE_COM_TICKET`: fora da rodada, mas alguém tem pedido pendente. Visto em cagada.com.br (16/09/2026, ~17h); concluído o pedido, o RDAP não lista mais o ticket (R13) |
+| `1` | disponível, com tickets concorrentes | `LIVRE_COM_TICKET`: fora da rodada, mas alguém tem pedido pendente. Visto em cagada.com.br (16/09/2026, ~17h). Com 1 ticket o RDAP mostra o próprio pedido, sem `status` nem `publicIds`; com 2, `pending create` e os tickets; nos dois casos sem `Nicbr-Resource`. Pedido com pendência caduca e o nome volta a livre (R13, corrigido em 04/10/2026) |
 | `2` | registrado | `REGISTRADO` |
 | `3` | indisponível (vem o motivo) | `INDISPONIVEL`: equivalente já registrado, reserva, transição EDU.BR... ver abaixo |
 | `4` | consulta inválida | `ERRO` |
@@ -282,7 +282,10 @@ tipada em `github.com/registrobr/rdap` (`protocol/`). Conferido em
   `rel: archives` por concorrente (todos, sem corte), e a entidade do
   candidato (nome, documento mascarado, endereço; e-mail no contato
   técnico). `web/disputa.js` lê no navegador do visitante, sob demanda.
-  Endereço e e-mail nunca são exibidos.
+  Endereço e e-mail nunca são exibidos. Fora do `?ticket=`, o RDAP sem o
+  token do captcha do whois oficial corta o e-mail do contato no `@`
+  (medido em 12/10/2026, catálogo R14). No whois do próprio Registro.br o
+  e-mail de pessoa física aparece em texto claro (02/12/2026, catálogo R15).
 - **Limite sinalizado por cabeçalho**: `access-control-expose-headers`
   inclui `Nicbr-Rate-Limit-Exceeded`. Quem consulta do navegador deve
   parar ao vê-lo.

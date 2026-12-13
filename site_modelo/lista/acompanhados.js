@@ -1,11 +1,12 @@
 // A estrela: acompanhar um nome e avisar quando ele muda.
-import { AUTOMATICAS, avisar, enfileirar, fila, restaurarConferido } from './conferencia.js';
+import { AUTOMATICAS, aindaAdiado, avisar, enfileirar, fila, restaurarConferido } from './conferencia.js';
 import { levarALista } from './dobras.js';
+import { faseDoDesfecho } from './fase.js';
 import { $, C, D, NAO_VERIFICADO, SS, VF, estado, iLeilao } from './estado.js';
 import { aplicar } from './filtros.js';
-import { SELOS } from './linha.js';
 import { pintarContagens } from './painel.js';
 import { escolherFiltro } from './resumo.js';
+import { tr } from './util.js';
 
 // ------------------------------------------------------------ acompanhados
 
@@ -46,7 +47,9 @@ function gravarAcompanhados() {
 function garantirLinha(dominio) {
   let it = estado.porDominio.get(dominio);
   if (!it) {
-    it = [dominio, NAO_VERIFICADO, null, 0, 0, [], 0, 0, 0, -1, 0];
+    // elegivel ao leilao vem da lista oficial, nao de leitura
+    it = [dominio, NAO_VERIFICADO, null, 0, estado.elegiveis.has(dominio) ? 1 : 0,
+          [], 0, 0, 0, -1, 0];
     provisorios.add(it);
     estado.porDominio.set(dominio, it);
     restaurarConferido(it);
@@ -62,20 +65,27 @@ function fotografia(it) {
   return { s, c, t: it[VF] || 0 };
 }
 
+/**
+ * O rotulo de uma situacao guardada ({s} de fotografia), nas palavras do
+ * selo: o `curto` do desfecho na fase de agora. Sem saber se o nome e
+ * elegivel, o disputado sai "disputado", sem afirmar trava nem leilao.
+ */
 function rotuloSituacao(nome) {
-  return (SELOS[nome] || [null, 'não verificado'])[1];
+  return window.Desfecho.de({ situacao: nome || null, fase: faseDoDesfecho() }).curto;
 }
 
 function textoDaMudanca(dominio, de, para) {
   if (de.s !== para.s) {
-    let texto = `${dominio} passou de ${rotuloSituacao(de.s)} para ${rotuloSituacao(para.s)}`;
-    if (para.c && para.s !== 'REGISTRADO' && para.s !== 'LIVRE') {
-      texto += ` (${para.c} candidatos)`;
+    let texto = tr(`${dominio} passou de ${rotuloSituacao(de.s)} para ${rotuloSituacao(para.s)}`);
+    if (para.c && para.s === 'LIVRE_COM_TICKET') {
+      texto += ` (${tr(para.c === 1 ? '1 pedido' : `${para.c} pedidos`)})`;
+    } else if (para.c && para.s !== 'REGISTRADO' && para.s !== 'LIVRE') {
+      texto += ` (${tr(`${para.c} candidatos`)})`;
     }
     return texto;
   }
   if (de.c != null && para.c != null && de.c !== para.c) {
-    return `${dominio}: candidatos visíveis foram de ${de.c} para ${para.c}`;
+    return tr(`${dominio}: candidatos visíveis foram de ${de.c} para ${para.c}`);
   }
   return null;
 }
@@ -187,7 +197,8 @@ function iniciarRevisao() {
   if (revisao || !estado.acompanhados.size) return;
   revisao = setInterval(() => {
     if (!estado.acompanhados.size) return;
-    const itens = [...estado.acompanhados.keys()].slice(0, AUTOMATICAS).map(garantirLinha);
+    // quem respondeu "agendado" nao muda ate a abertura: fica fora da revisao
+    const itens = [...estado.acompanhados.keys()].map(garantirLinha).filter((it) => !aindaAdiado(it)).slice(0, AUTOMATICAS);
     for (const it of itens) estado.aoVivo.delete(it[D]);   // confere de novo
     fila.parada = false;
     enfileirar(itens);
@@ -201,9 +212,9 @@ function alternarAcompanhar(dominio) {
     avisar(`Você deixou de acompanhar ${dominio}.`);
   } else {
     estado.acompanhados.set(dominio, fotografia(it));
-    avisar(`Acompanhando ${dominio}, neste aparelho. Quando você voltar, a página `
+    avisar(tr(`Acompanhando ${dominio}, neste aparelho.`) + ' ' + tr('Quando você voltar, a página '
          + 'confere e mostra o que mudou; com ela aberta, confere a cada '
-         + `${REVER_MINUTOS} minutos.`);
+         + `${REVER_MINUTOS} minutos.`));
     pedirPermissao();
     iniciarRevisao();
   }

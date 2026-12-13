@@ -274,8 +274,8 @@ class Candidato:
 
     E DADO PESSOAL quando o documento e CPF. Existe so para uso local, a
     mesma pesquisa que o site do Registro.br permite a qualquer um. O
-    resultado nunca vai para o site publicado nem para o git (a saida fica
-    em work/).
+    resultado nunca vai para o site publicado. Quem guarda o que a busca
+    mostra o faz fora desta biblioteca; `tickets.py` deixa a saida em work/.
     """
 
     ticket: int

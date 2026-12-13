@@ -6,9 +6,9 @@ o mês seguinte e resolve a disputa por dinheiro.
 
 A regra oficial não dá número: fala em domínios "que já tenham participado de
 **sucessivos** processos de liberação sem resolução". **Medido em 13/09/2026
-(S13): três travas.** Nas listas guardadas pelo Internet Archive, 99,4% dos
-10.807 elegíveis de jul/2019 a mai/2025 estavam nas três rodadas anteriores,
-e só 1% nas quatro. Ou seja: travou em três rodadas seguidas, entra na quarta
+(S13): três travas.** Nas listas de jul/2019 a set/2026, 99,4% dos 12.375
+elegíveis estavam nas três rodadas anteriores, e só 1% nas quatro (conta
+refeita em 02/10/2026 com a série completa). Ou seja: travou em três rodadas seguidas, entra na quarta
 como elegível. Detalhe em [`limitacoes-registrobr.md`](limitacoes-registrobr.md).
 
 Nem todo nome é elegível: DPNs restritos ficam de fora, e os demais
@@ -24,6 +24,12 @@ simplesmente continuam retidos até a rodada seguinte.
 - O prazo para criar novos tickets fecha **um dia antes** do fim. Depois
   disso ainda há pelo menos **24h só para ofertas**, para quem já está dentro
   reagir a ser ultrapassado.
+- **Medido em 22/10/2026 (S25), três leilões da rodada de 14 a 21/10:** o
+  leilão do elegível abriu de 1 a 3 minutos depois da abertura da rodada
+  (quando chegou o segundo pedido), aceitou ticket emitido na véspera do
+  fechamento e teve o fim marcado para 22/10 15h00, o fechamento da rodada
+  mais 24 h. Ou seja, "um dia antes do fim" é o próprio fechamento da
+  rodada, e o leilão de um elegível dura uns 8 dias, não 6.
 - Resolução por **ofertas financeiras sucessivas**: ganha a maior oferta.
 - O valor **já inclui 1 ano de manutenção**. Depois disso, tabela normal:
   R$ 40 por 1 ano, R$ 76 por 2, e assim por diante, até 9 anos.
@@ -105,7 +111,10 @@ Medido em 17/09/2026, nos 9 nomes de um leilão da rodada de setembro.
   [`limitacoes-registrobr.md`](limitacoes-registrobr.md)).
 - **O fim real vem depois da hora anunciada.** As prorrogações de 10 min se
   somam: um processo marcado para as 15h pode fechar às 16h. Quem for
-  acompanhar precisa estar na tela *depois* do horário oficial.
+  acompanhar precisa estar na tela *depois* do horário oficial. Na rodada
+  de outubro (S25), três leilões marcados para 22/10 15h00 fecharam às
+  15h00, 15h50 e 16h30: zero, cinco e nove prorrogações. Janela típica:
+  das 15h do dia seguinte ao fechamento até cerca de 1h30 depois.
 - **Cerca de um minuto depois do fim, o RDAP já mostra o vencedor** como
   titular, com `registration` no instante do fechamento — não é preciso
   esperar o pagamento (R12). Um nome que não resolveu devolve objeto vazio
@@ -128,6 +137,14 @@ Quando as regras acima não resolvem, o processo pode ser reiniciado restrito
 às candidaturas elegíveis iniciais, ou liberado direto se sobrar uma única
 candidatura elegível. Não dando em nada, o nome volta para as rodadas
 regulares seguintes ou é reservado.
+
+**Visto em 19/10/2026 (S23):** quando o vencedor não paga, o leilão
+reinicia sozinho com os participantes originais que ainda são elegíveis.
+Ninguém se candidata de novo: cada um recebe um ticket novo, o prazo
+recomeça (8 dias depois do e-mail "Processo Competitivo Reiniciado") e o
+ticket conta entre os pendentes do titular (S24). O e-mail de encerramento
+diz outra coisa ("voltará a participar dos próximos processos de
+liberação"); vale o que foi visto, não a frase.
 
 O Registro.br pode **reservar para si** nomes que participaram sem sucesso e
 que ele considere de interesse para a operação da Internet brasileira.

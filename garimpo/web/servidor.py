@@ -14,15 +14,18 @@ import json
 import mimetypes
 import os
 import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from ..adaptadores.registrobr import PAUSA_SEGURA
-from ..casos import instantaneo, pool
+from ..casos import pool
+from ..casos.estado_da_rodada import Arquivo, EstadoDaRodada, RodadaSemIdentidade
+from ..dominio import linha_do_tempo
 from ..casos.varredura import Varredura
 from ..dominio.marcas import avaliar_dominio
 from ..dominio.relevancia import pontuar
-from ..adaptadores.repositorio import Candidato, agora
+from ..adaptadores.repositorio import Candidato
 from .consultas import Consultas
 
 PORTA_PADRAO = 8765
@@ -38,6 +41,7 @@ class Servico:
         self.consultas = Consultas(self.repo)
         self.varredura = Varredura(contexto.cliente, self.repo,
                                    contador=getattr(contexto, "contador", None))
+        self.estado: EstadoDaRodada | None = None
         self._thread: threading.Thread | None = None
         self._tarefa = ""
 
@@ -69,21 +73,21 @@ class Servico:
             aviso("carregando dicionarios")
             vocabularios = self.ctx.vocabularios.carregar(aviso)
             aviso("montando o pool de candidatos")
-            candidatos, resumo = pool.montar(rodada, vocabularios,
-                                             nota_minima=nota_minima, teto=teto)
-            self.repo.gravar_pool(candidatos)
-            self.repo.aplicar_lista_de_leiloes(rodada.em_leilao_em)
-            self.repo.encerrar_leiloes_fora_da_lista()
-            self.repo.set_meta("importado_em", agora())
-            self.repo.set_meta("total_liberacao", rodada.total)
-            self.repo.set_meta("total_elegiveis", len(rodada.elegiveis))
-            self.repo.set_meta("total_em_leilao", len(rodada.em_leilao))
-            if rodada.em_leilao_em:
-                self.repo.set_meta("em_leilao_em", rodada.em_leilao_em)
-            if rodada.inicio:
-                self.repo.set_meta("rodada_inicio", rodada.inicio)
-                self.repo.set_meta("rodada_fim", rodada.fim)
-            aviso(f"pool com {resumo.total} dominios. agora clique em Verificar.")
+            # o dados.db e mais uma fonte, aceita so se for desta rodada; o
+            # dados.json do checkout e o casa.json entram pelo mesmo crivo
+            origens = [Arquivo(self.ctx.instantaneo),
+                       Arquivo(os.path.join(self.ctx.raiz, "leituras", "casa.json"))]
+            try:
+                estado = EstadoDaRodada.abrir(
+                    rodada, vocabularios, origens, aberta=_aberta(rodada),
+                    banco=self.repo, nota_minima=nota_minima, teto=teto,
+                    relatar=aviso)
+            except RodadaSemIdentidade as e:
+                aviso(f"importacao recusada: {e}")
+                return
+            self.estado = estado
+            total = self.repo.contar("fonte != 'historico'")
+            aviso(f"pool com {total} dominios. agora clique em Verificar.")
         finally:
             self.varredura._atualizar(rodando=False)
 
@@ -118,16 +122,18 @@ class Servico:
         return nomes
 
     def exportar_instantaneo(self) -> dict:
-        verificados = self.repo.verificados()
-        meta = instantaneo.Metadados(
-            gerado_em=agora(),
-            total_rodada=int(self.repo.meta("total_liberacao") or 0),
-            total_elegiveis=int(self.repo.meta("total_elegiveis") or 0),
-            nao_verificados=self.repo.contar("status IS NULL"),
-        )
-        return instantaneo.exportar(verificados, meta,
-                                    serie=self.repo.serie_ritmo(),
-                                    primeiro=self.repo.ticket_primeiro())
+        """O dados.json do banco local, com a rodada (RodadaSemIdentidade sem ela)."""
+        estado = self.estado or EstadoDaRodada.reabrir(self.repo)
+        return estado.exportar("instantaneo")
+
+
+def _aberta(rodada) -> bool:
+    """A rodada ja abriu? Pela Linha do tempo; sem as datas, False (o abrir recusa)."""
+    linha = linha_do_tempo.linha_do_tempo(rodada.inicio, rodada.fim,
+                                          gerado=datetime.now(timezone.utc))
+    if linha is None:
+        return False
+    return linha_do_tempo.em(linha).fase is not linha_do_tempo.Fase.LISTA
 
 
 # ---------------------------------------------------------------------------

@@ -1,56 +1,43 @@
 // Uma linha da lista: selo, contagem, etiquetas e acoes.
 import { agendarReativacaoConferir } from './conferencia.js';
-import { C, CH1, CH2, D, E, LK, M, MK, N, NAO_VERIFICADO, SN, SS, estado, iLeilao, iLivre, iRegistrado } from './estado.js';
-import { rodadaFechada } from './fase.js';
-import { FUSO, agoraDaPagina, esc, frescorDe, idadeTexto, num } from './util.js';
+import { desfechoDaLinha } from './cartoes.js';
+import { C, CH1, CH2, CM, D, E, M, MK, N, NAO_VERIFICADO, SN, SS, estado, iLeilao, iLivre, iPendente, iRegistrado, nomeDaSituacao } from './estado.js';
+import { faseDoDesfecho, rodadaFechada } from './fase.js';
+import { linksDe } from './selecao.js';
+import { FUSO, agoraDaPagina, esc, frescorDe, idadeTexto, num, tr } from './util.js';
 
 // ------------------------------------------------------------------- tabela
 
-const SELOS = {
-  LIBERACAO_LIVRE: ['sem_competicao', 'sem competição'],
-  LIBERACAO_DISPUTADA: ['disputado', 'disputado'],
-  COMPETITIVO: ['leilao', 'leilão aberto'],
-  LIVRE: ['livre', 'livre agora'],
-  REGISTRADO: ['registrado', 'registrado'],
-  // enumeracao oficial do ISAVAIL: status 5, 3 e 1
-  AGUARDANDO_LIBERACAO: ['registrado', 'espera a próxima rodada'],
-  INDISPONIVEL: ['registrado', 'indisponível'],
-  LIVRE_COM_TICKET: ['disputado', 'pedido pendente'],
-};
+// Quantos tickets o avail do Registro.br devolve no maximo (A3)
+const TETO_DO_AVAIL = 10;
 
-// Com a rodada fechada, as leituras da rodada sao historia: "sem competicao"
-// ja nao convida a se candidatar, e "disputado" ja travou.
-const SELOS_FECHADA = {
-  LIBERACAO_LIVRE: ['sem_competicao', 'fechou sem candidato'],
-  LIBERACAO_DISPUTADA: ['disputado', 'travou'],
-  AGUARDANDO_LIBERACAO: ['disputado', 'volta na próxima rodada'],
+// A classe de cada desfecho (web/desfecho.js) no CSS da lista: o ponto do
+// selo. O texto e o `curto` do desfecho.
+const CLASSE_DO_SELO = {
+  agendado: 'nao-verificado', aberto: 'sem_competicao', travou: 'disputado', leilao: 'leilao',
+  trava_ou_leilao: 'disputado', sem_visivel: 'sem_competicao', aguardando: 'disputado',
+  livre: 'livre', pendente: 'disputado', registrado: 'registrado', indisponivel: 'registrado',
+  nao_lido: 'nao-verificado',
 };
-// Nao existe selo de "leilao encerrado" por relogio. COMPETITIVO quer dizer
-// que o nome estava na ultima lista-competicao.txt lida, ou seja, o leilao
-// dele acontece AGORA, mesmo com a rodada fechada — leilao nao acaba junto
-// com a rodada (L5, medido em 17/09/2026).
+// Nao existe selo de "leilao encerrado" por relogio: o desfecho so diz
+// "em leilao" pela lista oficial de leiloes (a coluna em_leilao) ou por
+// leitura de leilao, e leilao nao acaba junto com a rodada (L5, medido em
+// 17/09/2026).
 //
 // A lista manda nos DOIS sentidos, e e o que sustenta este selo:
 // aplicar_lista_de_leiloes() promove quem entrou e
 // encerrar_leiloes_fora_da_lista() apaga a leitura de quem saiu
 // (garimpo/adaptadores/repositorio.py), entao o nome volta para a fila e o
 // proximo avail diz se foi registrado ou se travou. Sem a segunda metade,
-// "leilao aberto" sobreviveria dias a um leilao ja resolvido.
+// "em leilao" sobreviveria dias a um leilao ja resolvido.
 
 function selo(it) {
-  if (it[SS] === NAO_VERIFICADO) {
-    return '<span class="selo nao-verificado">não verificado</span>';
-  }
-  const nome = estado.dados.status[it[SS]];
-  // Rodada fechada, elegivel e registrado: o desfecho e a situacao, numa
-  // etiqueta so, em vez de "registrado" mais uma "leilao encerrado" ao lado.
-  if (it[E] && it[SS] === iRegistrado && rodadaFechada()) {
-    return '<span class="selo registrado">leilão encerrado'
-         + '<span class="sr-apenas">: foi a leilão nesta rodada e já tem dono</span></span>';
-  }
-  const fechada = rodadaFechada() && SELOS_FECHADA[nome];
-  const [cls, rotulo] = fechada || SELOS[nome] || ['desconhecido', nome];
-  return `<span class="selo ${cls}">${esc(rotulo)}</span>`;
+  const d = desfechoDaLinha(it);
+  // status 5 antes do fechamento (quase sempre nome da previa, que nao esta
+  // nesta rodada): o ponto apagado; fechada, o do nome que travou
+  const classe = d.chave === 'aguardando' && faseDoDesfecho() !== 'fechada'
+    ? 'registrado' : CLASSE_DO_SELO[d.chave];
+  return `<span class="selo ${classe}">${esc(d.curto)}</span>`;
 }
 
 /**
@@ -58,6 +45,10 @@ function selo(it) {
  * forma propria no CSS e um texto so para leitor de tela.
  */
 function competindo(it) {
+  // nome da previa sem leitura propria: travou, e travado nao tem contagem
+  if (it[SS] === NAO_VERIFICADO && nomeDaSituacao(it)) {
+    return '<span class="competindo competindo-nulo">&ndash;</span>';
+  }
   if (it[SS] === NAO_VERIFICADO) {
     return '<span class="competindo competindo-nulo">?'
          + '<span class="sr-apenas"> ainda não verificado; use conferir</span></span>';
@@ -77,30 +68,47 @@ function competindo(it) {
   // mora ao lado do selo (carimboDaLinha), uma vez por linha; aqui fica so
   // no texto para leitor de tela.
   const lido = idadeDaContagem(it);
-  const ao = lido ? `, lido ${lido}` : '';
+  const ao = lido ? `, ${tr(`lido ${lido}`)}` : '';
   // leilao so abre com dois tickets; se a contagem guardada e menor, a
-  // situacao veio da lista oficial e o numero exato ainda nao foi lido
+  // situacao veio da lista oficial e o numero exato ainda nao foi lido. A
+  // lista de quem disputa nao depende do numero (consulta no navegador),
+  // entao o "≥2" abre o painel como qualquer contagem
   if (it[SS] === iLeilao && n < 2) {
+    if (window.Disputa) {
+      return window.Disputa.contagem(it[D], '≥2', 'competindo-pouco', `${tr('candidatos, pelo menos dois')}${ao}`, '', lido);
+    }
     return '<span class="competindo competindo-pouco">≥2'
-         + `<span class="sr-apenas"> candidatos, pelo menos dois${esc(ao)}</span></span>`;
+         + `<span class="sr-apenas"> ${tr('candidatos, pelo menos dois')}${esc(ao)}</span></span>`;
   }
   if (n === 0) {
     return '<span class="competindo competindo-zero">0'
-         + `<span class="sr-apenas"> candidatos visíveis, pode ser zero ou um${esc(ao)}</span>`
+         + `<span class="sr-apenas"> ${tr('candidatos visíveis, pode ser zero ou um')}${esc(ao)}</span>`
          + `</span>`;
   }
   const classe = n <= 2 ? 'competindo-pouco' : 'competindo-muito';
-  const aviso = n <= 2 ? 'poucos candidatos' : 'muitos candidatos';
-  const quantos = n === 1 ? '1 candidato' : `${n} candidatos`;
-  const chegada = chegadaTexto(it);
+  // fora da rodada o numero e de pedidos de registro esperando pagamento,
+  // nao de candidatos: nao ha disputa, nem "primeiro concorrente"
+  const pendente = it[SS] === iPendente;
+  // O avail para em 10 tickets (catalogo A3) e o servidor so reconta pelo
+  // RDAP uns 20 nomes por execucao: um 10 que veio dele e o piso, nao a
+  // contagem (visto em 20/10/2026, 40 leiloes com "10" que ao vivo eram 17,
+  // 18, 28). Leitura feita neste navegador e exata e mostra o numero.
+  const noTeto = !pendente && n === TETO_DO_AVAIL
+    && !estado.aoVivo.has(it[D]) && !estado.doNavegador.has(it[D]);
+  const mostrado = noTeto ? `≥${n}` : n;
+  const aviso = tr(pendente ? 'esperando pagamento' : n <= 2 ? 'poucos candidatos' : 'muitos candidatos');
+  const quantos = tr(pendente ? (n === 1 ? '1 pedido' : `${n} pedidos`)
+    : noTeto ? `pelo menos ${n} candidatos`
+    : n === 1 ? '1 candidato' : `${n} candidatos`);
+  const chegada = pendente ? '' : chegadaTexto(it);
   // a propria contagem abre quem disputa (web/disputa.js): consulta feita no
   // navegador do visitante, sob demanda
   if (window.Disputa) {
-    return window.Disputa.contagem(it[D], n, classe,
+    return window.Disputa.contagem(it[D], mostrado, classe,
       `${quantos}${ao}, ${aviso}` + (chegada ? `; ${chegada}` : ''), chegada, lido);
   }
   const title = chegada ? ` title="${esc(chegada)}"` : '';
-  return `<span class="competindo ${classe}"${title}>${n}`
+  return `<span class="competindo ${classe}"${title}>${mostrado}`
        + `<span class="sr-apenas"> ${esc(quantos + ao)}, ${aviso}`
        + (chegada ? `; ${esc(chegada)}` : '') + `</span></span>`;
 }
@@ -128,9 +136,9 @@ function chegadaTexto(it) {
   const inicio = (estado.dados.ritmo || {}).desde;
   const quando = (s) => (inicio && s <= inicio ? `até ${fmt(s)}` : `por volta de ${fmt(s)}`);
   if (!ultimo || ultimo === primeiro || (it[C] || 0) < 2) {
-    return `primeiro concorrente ${quando(primeiro)}`;
+    return tr(`primeiro concorrente ${quando(primeiro)}`);
   }
-  return `primeiro concorrente ${quando(primeiro)}; último visível ${quando(ultimo)}`;
+  return `${tr(`primeiro concorrente ${quando(primeiro)}`)}; ${tr(`último visível ${quando(ultimo)}`)}`;
 }
 
 function carimboDaLinha(it) {
@@ -139,9 +147,9 @@ function carimboDaLinha(it) {
   if (f.aoVivo) {
     return '<span class="idade ao-vivo">conferido agora, no seu navegador</span>';
   }
-  const texto = idadeTexto(f.idade)
-    + (f.navegador ? ' · no seu navegador' : '')
-    + (f.vencido ? ' · a confirmar' : '');
+  const texto = tr(idadeTexto(f.idade))
+    + (f.navegador ? ` · ${tr('no seu navegador')}` : '')
+    + (f.vencido ? ` · ${tr('a confirmar')}` : '');
   const classe = f.vencido ? ' vencida' : (f.navegador ? ' navegador' : '');
   return `<span class="idade${classe}">${esc(texto)}</span>`;
 }
@@ -150,6 +158,11 @@ function carimboDaLinha(it) {
 function marcadorDaMudanca(it) {
   const m = estado.retidos.get(it[D]);
   return m ? `<span class="mudou">${esc(m.texto)}</span>` : '';
+}
+
+/** A linha tem numero na coluna Competindo (nao o "–" nem o "?")? */
+function temContagem(it) {
+  return !competindo(it).includes('competindo-nulo');
 }
 
 function botaoConferir(it) {
@@ -227,7 +240,7 @@ function abrirLembrete(dominio) {
     uid: `leilao-${dominio}`,
     // o .ics servido so existe para quem o exportador viu em leilao
     servido: estado.lembretesServidos.has(dominio)
-      ? `lembretes/${encodeURIComponent(dominio)}.ics` : null,
+      ? `/lembretes/${encodeURIComponent(dominio)}.ics` : null,
     arquivo: `leilao-${dominio}.ics`,
   });
 }
@@ -280,17 +293,10 @@ function botaoFicha(it) {
  *
  * Fechada: "elegivel" num nome ja "registrado" seria lido como "ainda em
  * leilao, da para entrar" por quem abre o site pela primeira vez (a lista
- * "Foram a leilao" e a porta de entrada comum). Fechada a
- * rodada, a etiqueta conta o desfecho, no passado e sem a cor de convite:
- * "leilao encerrado" no registrado, e nada nos outros -- o selo de situacao
- * ("volta na proxima rodada", "fechou sem candidato") ja diz o que houve.
+ * "Foram a leilao" e a porta de entrada comum). Fechada a rodada, a
+ * etiqueta nao aparece -- o selo ("registrado", "vai a leilao", "fechou sem
+ * candidato visivel") ja diz o que houve.
  */
-/** [referentes, muito citados] da linha; [0, 0] sem indice. */
-function linksDe(it) {
-  const lk = it[LK];
-  return Array.isArray(lk) ? lk : [0, 0];
-}
-
 /**
  * A etiqueta "N links": quantos outros sites apontam para o nome, pelo grafo
  * de dominios do CommonCrawl. E botao: toca e abre a lista de todos
@@ -302,20 +308,37 @@ function linksDe(it) {
 function etiquetaLinks(it) {
   const [referentes, citados] = linksDe(it);
   if (!citados && referentes < 2) return '';
-  const quantos = `${num(referentes)} ${referentes === 1 ? 'link' : 'links'}`;
+  const quantos = tr(`${num(referentes)} ${referentes === 1 ? 'link' : 'links'}`);
   let deles = '';
-  if (citados && referentes === 1) deles = ', e ele é muito citado';
-  else if (citados) deles = `, ${num(citados)} ${citados === 1 ? 'deles muito citado' : 'deles muito citados'}`;
-  const explica = `${num(referentes)} ${referentes === 1 ? 'site aponta' : 'sites apontam'} para este nome`
-    + deles + ' (grafo de links do CommonCrawl). Toque para ver quais';
+  if (citados && referentes === 1) deles = `, ${tr('e ele é muito citado')}`;
+  else if (citados) deles = `, ${tr(`${num(citados)} ${citados === 1 ? 'deles muito citado' : 'deles muito citados'}`)}`;
+  const explica = tr(`${num(referentes)} ${referentes === 1 ? 'site aponta' : 'sites apontam'} para este nome`)
+    + deles + ` ${tr('(grafo de links do CommonCrawl). Toque para ver quais')}`;
   return `<button type="button" class="pilula-links${citados ? ' citado' : ''}" data-links="${esc(it[D])}"`
     + ` aria-haspopup="dialog" title="${esc(explica)}">`
     + `${quantos}<span class="sr-apenas">: ${esc(explica)}</span></button>`;
 }
 
 function etiquetaElegivel(it) {
-  if (!it[E] || it[SS] === iLeilao || rodadaFechada()) return '';
-  return '<span class="pilula-elegivel">elegível<span class="sr-apenas"> ao processo competitivo</span></span>';
+  // a marca de elegivel e da lista oficial, com ou sem leitura do nome
+  if (it[E] !== 1 || faseDoDesfecho() === 'fechada') return '';
+  const d = desfechoDaLinha(it);
+  // ao lado de "em leilao" a etiqueta nao diz nada: leilao so abre para elegivel
+  if (d.anunciado) return '';
+  // O que muda a decisao: no elegivel o segundo pedido abre leilao, nao
+  // trava. O title nao existe no toque; o botao abre a ficha, que diz o
+  // mesmo na situacao do nome. Com o leilao ja previsto (dois visiveis), nao
+  // falta "o proximo candidato".
+  const regra = tr(d.chave === 'leilao' ? 'já tem dois candidatos ou mais: vai a leilão nesta rodada, em vez de travar'
+    : 'com dois candidatos, vai a leilão em vez de travar');
+  const explica = `${tr('Elegível ao leilão:')} ${regra}`;
+  if (!(window.Ficha && window.Ficha.abrir)) {
+    return `<span class="pilula-elegivel" title="${esc(explica)}">elegível`
+      + `<span class="sr-apenas"> ao leilão: ${esc(regra)}</span></span>`;
+  }
+  return `<button type="button" class="pilula-elegivel" data-ficha="${esc(it[D])}" aria-haspopup="dialog"`
+    + ` title="${esc(explica)}. ${tr('Toque para ver o resumo')}">elegível`
+    + `<span class="sr-apenas"> ao leilão: ${esc(regra)}</span></button>`;
 }
 
 /**
@@ -334,8 +357,8 @@ function etiquetaElegivel(it) {
 function avisoDeSinal(it) {
   const sinal = it[SN];
   if (!sinal || typeof sinal !== 'string') return '';
-  const explica = `O Cloudflare Intel classificou este endereço como ${sinal.toLowerCase()} em algum `
-    + 'momento desde dez/2020 (pode ter sido outro dono). As datas estão em “quando volta”.';
+  const explica = tr(`O Cloudflare Intel classificou este endereço como ${sinal.toLowerCase()} em algum `
+    + 'momento desde dez/2020 (pode ter sido outro dono). As datas estão em “quando volta”.');
   return `<span class="aviso-marca aviso-sinal" title="${esc(explica)}">classificado como `
     + `${esc(sinal.toLowerCase())}<span class="sr-apenas">. ${esc(explica)}</span></span>`;
 }
@@ -354,8 +377,9 @@ function linha(it) {
   const risco = it[MK] === 2
     ? '<span class="aviso-marca">possível marca de terceiro</span>' : '';
   const url = `https://registro.br/busca-dominio?fqdn=${encodeURIComponent(it[D])}`;
-  // o .com do mesmo nome, conferido no navegador so quando tocado (web/pontocom.js)
-  const com = window.PontoCom ? window.PontoCom.botao(it[D]) : '';
+  // o .com do mesmo nome, conferido no navegador so quando tocado
+  // (web/pontocom.js); a faixa no grafo de links vai junto para a ficha
+  const com = window.PontoCom ? window.PontoCom.botao(it[D], it[CM]) : '';
 
   return `<tr role="row">
     <td class="col-marca" role="cell">${botaoAcompanhar(it)}</td>
@@ -370,8 +394,7 @@ function linha(it) {
 }
 
 export {
-  SELOS,
-  SELOS_FECHADA,
+  temContagem,
   selo,
   competindo,
   idadeDaContagem,
@@ -387,7 +410,6 @@ export {
   fimDoLeilao,
   botaoLembrar,
   botaoFicha,
-  linksDe,
   etiquetaLinks,
   etiquetaElegivel,
   avisoDeRestricao,
